@@ -562,6 +562,32 @@ def chain_stats(db, chain, since=0.0):
     return s
 
 
+def what_if_half_at_2x(db, chain, since=0.0):
+    """Same coins, other rule: sell half at 2x, the rest at 3x. Returns profit/loss in $."""
+    fee = FEE_USD.get(chain, 0.1)
+    keep = (1 - SLIPPAGE_PCT / 100)
+    net = 0.0
+    for p in db.q("SELECT * FROM positions WHERE chain=? AND opened_at>=?", (chain, since)):
+        half = p["amount"] / 2
+        tax = 1 - (p["sell_tax"] or 0)
+        peak = p["peak_x"] or 0
+        if peak < 2:   # never reached 2x: exactly the same as the normal rule
+            if p["status"] == "sold":
+                got = p["proceeds_usd"] or 0
+            elif p["status"] == "rugged":
+                got = 0
+            else:
+                got = max(p["amount"] * (p["last_price"] or 0) * keep * tax - fee, 0)
+        else:
+            got = max(half * p["entry_price"] * 2 * keep * tax - fee, 0)
+            if p["status"] == "sold":
+                got += max(half * (p["exit_price"] or 0) * keep * tax - fee, 0)
+            elif p["status"] == "open":
+                got += max(half * (p["last_price"] or 0) * keep * tax - fee, 0)
+        net += got - p["cost_usd"]
+    return net
+
+
 def wallet(db, chain):
     """Pretend wallet right now: cash left, value of coins held, total worth."""
     s = chain_stats(db, chain, 0)
@@ -570,7 +596,7 @@ def wallet(db, chain):
             "cash": round(cash, 2), "holding": round(s["open_value"], 2),
             "worth": round(cash + s["open_value"], 2), "bought": s["bought"], "sold": s["sold"],
             "rugged": s["rugged"], "open": s["open"], "checked": s["checked"],
-            "rejected": s["rejected"]}
+            "rejected": s["rejected"], "alt_net": round(what_if_half_at_2x(db, chain), 2)}
 
 
 def fmt_block(title, s):
@@ -599,6 +625,12 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
     if total:
         total["best"] = None
         parts.append(fmt_block("\n🧮 ALL 3 TOGETHER", total))
+    alt = [(CHAIN_NAMES.get(c, c), what_if_half_at_2x(db, c, since)) for c in CHAINS]
+    parts.append("\n🔀 What-if: sell HALF at 2x, rest at 3x (same coins):")
+    for name, v in alt:
+        parts.append(f"{name}: {'+' if v >= 0 else '-'}${abs(v):.2f}")
+    tot = sum(v for _, v in alt)
+    parts.append(f"All 3: {'+' if tot >= 0 else '-'}${abs(tot):.2f}  (compare with the 3x-only profit above)")
     ws = [wallet(db, c) for c in CHAINS]
     parts.append("\n💰 Pretend wallets now (cash left / total worth):")
     for w in ws:
