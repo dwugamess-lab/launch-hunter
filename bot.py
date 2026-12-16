@@ -190,7 +190,7 @@ class DB:
             """
         )
         for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
-                    "realized REAL DEFAULT 0", "next_x REAL",
+                    "realized REAL DEFAULT 0", "next_x REAL", "impact REAL DEFAULT 0",
                     "low_x REAL", "after_peak REAL", "watch_until REAL"):
             try:
                 self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
@@ -508,17 +508,20 @@ class PaperTrader:
     def buy(self, chain, token, pair, sell_tax):
         price = fnum(pair.get("priceUsd"))
         fee = FEE_USD.get(chain, 0.1)
-        fill = price * (1 + SLIPPAGE_PCT / 100)          # we pay a bit more than screen price
         big = self.is_big(pair)
         cost = BIG_BUY_USD if big else BUY_USD
+        # price impact: in a small pool our own buy pushes the price up (and our sell pushes it down)
+        liq = fnum((pair.get("liquidity") or {}).get("usd"))
+        impact = min(0.5, cost / (liq / 2)) if liq > 0 else 0.5
+        fill = price * (1 + SLIPPAGE_PCT / 100) * (1 + impact)   # we pay more than screen price
         amount = max(cost - fee, 0) / fill
         sym = (pair.get("baseToken") or {}).get("symbol") or "?"
         self.db.x(
             "INSERT INTO positions(chain, token, symbol, pair, opened_at, entry_price, amount,"
-            " cost_usd, sell_tax, status, last_price, tier, sold_frac, realized, next_x)"
-            " VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, 0, 0, ?)",
+            " cost_usd, sell_tax, status, last_price, tier, sold_frac, realized, next_x, impact)"
+            " VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, 0, 0, ?, ?)",
             (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, cost,
-             sell_tax, price, "ladder" if big else "basic", LADDER_STEPS[0] if big else None))
+             sell_tax, price, "ladder" if big else "basic", LADDER_STEPS[0] if big else None, impact))
         log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
         return sym, cost, big
 
@@ -527,7 +530,8 @@ class PaperTrader:
         if frac is None:
             frac = 1 - (pos["sold_frac"] or 0)
         fee = FEE_USD.get(pos["chain"], 0.1)
-        gross = pos["amount"] * frac * price * (1 - SLIPPAGE_PCT / 100) * (1 - (pos["sell_tax"] or 0))
+        gross = (pos["amount"] * frac * price * (1 - SLIPPAGE_PCT / 100) * (1 - (pos["sell_tax"] or 0))
+                 * (1 - (pos["impact"] or 0)))
         return max(gross - fee, 0.0)
 
     def update(self, notify):
@@ -554,7 +558,7 @@ class PaperTrader:
                           " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END"
                           " WHERE id=?", (price, x, SMALL_STEPS[0], x, p["id"]))
                 realized = p["realized"] or 0
-                if liq < RUG_LIQUIDITY_USD or x <= RUG_DROP_X:
+                if liq < min(RUG_LIQUIDITY_USD, MIN_LIQUIDITY_USD * 0.5) or x <= RUG_DROP_X:
                     self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
                 else:
                     self.ladder(p, price, x, notify)
@@ -810,13 +814,13 @@ def open_list(db):
 # ---------------------------------------------------------------- settings --
 # name: (what it changes, type, smallest, largest, explanation)
 SETTINGS = {
-    "pool":    ("MIN_LIQUIDITY_USD", float, 500, 1_000_000, "smallest pool the bot will buy ($)"),
+    "pool":    ("MIN_LIQUIDITY_USD", float, 50, 1_000_000, "smallest pool the bot will buy ($)"),
     "bigpool": ("BIG_POOL_USD", float, 1000, 10_000_000, "pool size that counts as BIG ($)"),
     "buy":     ("BUY_USD", float, 1, 100, "buy amount for small pools ($)"),
     "bigbuy":  ("BIG_BUY_USD", float, 1, 500, "buy amount for big pools ($)"),
-    "half":    ("HALF_AT_X", float, 1.2, 20, "sell 50% at this price (x)"),
+    "half":    ("HALF_AT_X", float, 1.05, 20, "sell 50% at this price (x)"),
     "second":  ("SECOND_AT_X", float, 1.3, 50, "then sell 50% of what is left at this price (x)"),
-    "allout":  ("ALL_AT_X", float, 1.4, 100, "sell everything left at this price (x)"),
+    "allout":  ("ALL_AT_X", float, 1.05, 100, "sell everything left at this price (x); at or below 'half' = sell 100% at once"),
     "stop":    ("STOP_LOSS_X", float, 0.05, 0.95, "all coins: sell the rest if price falls to this (x)"),
     "scan":    ("POLL_SECONDS", int, 10, 600, "seconds between scans"),
 }
@@ -826,6 +830,9 @@ HALF_AT_X, SECOND_AT_X, ALL_AT_X = 2.1, 3.0, 4.0
 def rebuild_steps():
     """Selling plan for every coin: 50% at 'half', 50% of the rest at 'second', everything at 'allout'."""
     global SMALL_STEPS, LADDER_STEPS
+    if ALL_AT_X <= HALF_AT_X:                  # quick-flip mode: sell 100% at one price
+        SMALL_STEPS = LADDER_STEPS = [ALL_AT_X]
+        return
     a = HALF_AT_X
     b = max(SECOND_AT_X, a + 0.1)
     c = max(ALL_AT_X, b + 0.1)
