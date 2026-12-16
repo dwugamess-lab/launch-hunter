@@ -1,0 +1,12 @@
+[Unit]
+Description=Launch Hunter (pretend-money bot)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/launchbot
+ExecStart=/usr/bin/python3 /opt/launchbot/bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

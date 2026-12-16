@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Launch Hunter – pretend wallet</title>
+<style>
+  :root{
+    --bg:#0b0f17; --panel:#121826; --line:#1f2a3d; --text:#e8edf6; --mut:#8a96ad;
+    --green:#2bd576; --red:#ff5c6c; --amber:#ffc542;
+    --sol:#ffd23f; --base:#3ee07a; --ton:#ff6fb5;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  .wrap{max-width:980px;margin:0 auto;padding:16px 14px 40px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+  h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.2px}
+  .tag{font-size:11px;font-weight:700;letter-spacing:.8px;color:#111;background:var(--amber);
+    padding:3px 8px;border-radius:99px}
+  .live{font-size:12px;color:var(--mut);display:flex;align-items:center;gap:6px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 0 0 rgba(43,213,118,.6);
+    animation:pulse 1.8s infinite}
+  .dot.off{background:var(--red);animation:none}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(43,213,118,.55)}70%{box-shadow:0 0 0 9px rgba(43,213,118,0)}100%{box-shadow:0 0 0 0 rgba(43,213,118,0)}}
+
+  .hero{margin-top:14px;background:linear-gradient(160deg,#141c2d,#0f1522);border:1px solid var(--line);
+    border-radius:18px;padding:18px 18px 14px;position:relative;overflow:hidden}
+  .hero .lbl{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:1px}
+  .big{font-size:44px;font-weight:750;font-variant-numeric:tabular-nums;line-height:1.1;margin:4px 0 2px;
+    transition:color .6s}
+  .big.up{color:var(--green)} .big.down{color:var(--red)}
+  .sub{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+  .sub b{color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
+  .pl.pos{color:var(--green)} .pl.neg{color:var(--red)}
+
+  .chains{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+  @media(max-width:640px){.chains{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;
+    position:relative;overflow:hidden;transition:transform .25s}
+  .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+  .card.flash-buy{animation:fb 1.2s}
+  .card.flash-sold{animation:fs 1.2s}
+  .card.flash-rugged{animation:fr 1.2s}
+  @keyframes fb{0%{box-shadow:inset 0 0 0 2px var(--amber)}100%{box-shadow:inset 0 0 0 2px transparent}}
+  @keyframes fs{0%{box-shadow:inset 0 0 0 2px var(--green);transform:scale(1.02)}100%{box-shadow:inset 0 0 0 2px transparent;transform:scale(1)}}
+  @keyframes fr{0%{box-shadow:inset 0 0 0 2px var(--red)}100%{box-shadow:inset 0 0 0 2px transparent}}
+  .leader{margin-top:14px;background:#121a2a;border:1px solid var(--line);border-radius:14px;
+    padding:12px 14px;font-size:15px;font-weight:600}
+  .leader small{display:block;color:var(--mut);font-weight:400;font-size:12px;margin-top:3px}
+  .acct{font-size:12px;font-weight:800;letter-spacing:1.2px;color:#111;background:var(--c);
+    padding:4px 10px;border-radius:8px}
+  .badge{font-size:12px;font-weight:700;padding:4px 9px;border-radius:99px}
+  .badge.pos{color:var(--green);background:rgba(43,213,118,.13)}
+  .badge.neg{color:var(--red);background:rgba(255,92,108,.13)}
+  .badge.flat{color:var(--mut);background:#0a0e15}
+  .card h3{margin:0;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+  .card .cash{font-size:28px;font-weight:720;font-variant-numeric:tabular-nums;margin:6px 0 2px}
+  .card .cashlbl{font-size:11px;color:var(--mut)}
+  .bar{height:6px;background:#0a0e15;border-radius:99px;margin:8px 0 8px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--c);border-radius:99px;transition:width .8s ease}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;text-align:center}
+  .stats div{font-size:10px;color:var(--mut)} .stats b{display:block;font-size:15px;color:var(--text)}
+  .worth{font-size:12px;color:var(--mut);margin-top:6px} .worth b{color:var(--text)}
+
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-top:12px}
+  .panel h2{font-size:13px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:1px;
+    display:flex;justify-content:space-between;align-items:center}
+  .tabs button{background:#0a0e15;border:1px solid var(--line);color:var(--mut);font-size:11px;
+    padding:4px 9px;border-radius:99px;margin-left:4px;cursor:pointer}
+  .tabs button.on{color:var(--text);border-color:#3a4a66}
+  canvas{width:100%;height:200px;display:block}
+
+  .feed{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+  .feed li{display:grid;grid-template-columns:30px 1fr auto;gap:10px;align-items:center;
+    padding:9px 2px;border-bottom:1px solid var(--line);font-size:14px}
+  .feed li.new{animation:slide .7s ease}
+  @keyframes slide{from{opacity:0;transform:translateX(-18px);background:rgba(255,255,255,.06)}to{opacity:1;transform:none}}
+  .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:15px}
+  .ic.buy{background:rgba(255,197,66,.15)} .ic.sold{background:rgba(43,213,118,.15)} .ic.rugged{background:rgba(255,92,108,.15)}
+  .what b{font-weight:650} .what small{display:block;color:var(--mut);font-size:11px;margin-top:1px}
+  .amt{font-variant-numeric:tabular-nums;font-weight:650;text-align:right}
+  .amt.buy{color:var(--amber)} .amt.sold{color:var(--green)} .amt.rugged{color:var(--red)}
+  .chip{font-size:10px;padding:1px 6px;border-radius:99px;margin-left:6px;color:#111;font-weight:700;background:var(--c);opacity:.9}
+  .empty{color:var(--mut);font-size:13px;padding:14px 0;text-align:center}
+
+  .hold{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+  .h{background:#0d121d;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12px}
+  .h b{font-size:13px} .h .x{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}
+  .x.g{color:var(--green)} .x.r{color:var(--red)}
+  .prog{height:4px;background:#0a0e15;border-radius:9px;margin-top:5px;overflow:hidden}
+  .prog i{display:block;height:100%;background:var(--green)}
+  footer{color:var(--mut);font-size:11px;text-align:center;margin-top:18px;line-height:1.6}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(120px);background:#1b2436;
+    border:1px solid #33425e;padding:10px 16px;border-radius:12px;font-size:14px;transition:transform .4s;z-index:9;
+    max-width:92vw;text-align:center}
+  .toast.show{transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div style="display:flex;align-items:center;gap:10px">
+      <h1>Launch Hunter</h1><span class="tag">PRETEND MONEY</span>
+    </div>
+    <div class="live"><span class="dot" id="dot"></span><span id="liveTxt">connecting…</span></div>
+  </header>
+
+  <section class="hero">
+    <div class="lbl">All 3 accounts combined</div>
+    <div class="big" id="totalCash">$0.00</div>
+    <div class="sub">
+      <span>cash left · started with <b id="totalStart">$0</b></span>
+      <span>Coins held worth <b id="totalHold">$0</b></span>
+      <span>Total worth <b id="totalWorth">$0</b></span>
+      <span>Profit/loss <b class="pl" id="totalPL">$0</b></span>
+    </div>
+  </section>
+
+  <div class="leader" id="leader">🏆 Waiting for the first trades…</div>
+
+  <section class="chains" id="chains"></section>
+
+  <section class="panel">
+    <h2>Wallet over time
+      <span class="tabs" id="tabs">
+        <button data-m="worth" class="on">Total worth</button><button data-m="cash">Cash left</button>
+      </span>
+    </h2>
+    <canvas id="chart"></canvas>
+  </section>
+
+  <section class="panel">
+    <h2>Every buy &amp; sell <span class="tabs" id="ftabs"><button data-f="all" class="on">All</button><button data-f="solana">Solana</button><button data-f="base">Base</button><button data-f="ton">TON</button></span></h2>
+    <ul class="feed" id="feed"></ul>
+  </section>
+
+  <section class="panel">
+    <h2>Coins held now <span style="text-transform:none;letter-spacing:0">bar = progress to 3×</span></h2>
+    <div class="hold" id="hold"></div>
+  </section>
+
+
+  <footer>No real money. No wallet connected. Updates every 10 seconds.<br>
+    <span id="runFor"></span></footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+  var COLORS={solana:"#ffd23f",base:"#3ee07a",ton:"#ff6fb5"};
+  var ICON={buy:"🟡",sold:"✅",rugged:"❌"};
+  var VERB={buy:"Bought",sold:"Sold at 3×+",rugged:"Rug pull – lost"};
+  var key=new URLSearchParams(location.search).get("key")||"";
+  var DEMO=!key||location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
+  var state=null, shown={}, seenEv={}, first=true, mode="worth", filt="all";
+
+  function $(id){return document.getElementById(id)}
+  function money(v){var s=Math.abs(v).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,",");return (v<0?"-$":"$")+s}
+  function ago(t){var s=Math.max(0,Date.now()/1000-t);if(s<60)return Math.floor(s)+"s ago";
+    if(s<3600)return Math.floor(s/60)+"m ago";if(s<86400)return Math.floor(s/3600)+"h ago";return Math.floor(s/86400)+"d ago"}
+
+  // smooth count-up/down for every number
+  function tween(el,id,to){
+    var from=shown[id]; if(from===undefined){from=to}
+    shown[id]=to;
+    if(el.classList.contains("big")){el.classList.remove("up","down");
+      if(to>from+0.004)el.classList.add("up");else if(to<from-0.004)el.classList.add("down");
+      clearTimeout(el._t);el._t=setTimeout(function(){el.classList.remove("up","down")},1600)}
+    var t0=performance.now(),d=900;
+    cancelAnimationFrame(el._raf);
+    (function step(now){var k=Math.min(1,(now-t0)/d);k=1-Math.pow(1-k,3);
+      el.textContent=money(from+(to-from)*k);if(k<1)el._raf=requestAnimationFrame(step)})(t0);
+  }
+
+  function toast(msg){var t=$("toast");t.textContent=msg;t.classList.add("show");
+    clearTimeout(t._h);t._h=setTimeout(function(){t.classList.remove("show")},3200)}
+
+  function render(d){
+    state=d;
+    tween($("totalCash"),"tc",d.total.cash);
+    $("totalStart").textContent=money(d.total.start);
+    tween($("totalHold"),"th",d.total.worth-d.total.cash);
+    tween($("totalWorth"),"tw",d.total.worth);
+    var pl=d.total.worth-d.total.start,pe=$("totalPL");
+    pe.textContent=(pl>=0?"+":"")+money(pl);pe.className="pl "+(pl>=0?"pos":"neg");
+
+    var box=$("chains");
+    d.chains.forEach(function(c){
+      var el=$("c-"+c.id);
+      if(!el){el=document.createElement("div");el.className="card";el.id="c-"+c.id;
+        el.style.setProperty("--c",COLORS[c.id]||"#888");
+        el.innerHTML='<h3><span class="acct">'+c.name.toUpperCase()+' ACCOUNT</span><span class="badge flat" id="pl-'+c.id+'">$0.00</span></h3>'+
+          '<div class="cash" id="cc-'+c.id+'"></div><div class="cashlbl">pretend cash left in the '+c.name+' account (started '+money(c.start)+')</div>'+
+          '<div class="bar"><i id="cb-'+c.id+'"></i></div>'+
+          '<div class="stats"><div><b id="s1-'+c.id+'"></b>bought</div><div><b id="s2-'+c.id+'" style="color:var(--green)"></b>sold 3×</div>'+
+          '<div><b id="s3-'+c.id+'" style="color:var(--red)"></b>rugged</div><div><b id="s4-'+c.id+'"></b>holding</div></div>'+
+          '<div class="worth">Total worth <b id="cw-'+c.id+'"></b> · checked <b id="ck-'+c.id+'"></b> coins</div>';
+        box.appendChild(el)}
+      tween($("cc-"+c.id),"cc"+c.id,c.cash);
+      $("cb-"+c.id).style.width=Math.max(0,Math.min(100,c.cash/c.start*100))+"%";
+      $("s1-"+c.id).textContent=c.bought;$("s2-"+c.id).textContent=c.sold;
+      $("s3-"+c.id).textContent=c.rugged;$("s4-"+c.id).textContent=c.open;
+      $("cw-"+c.id).textContent=money(c.worth);$("ck-"+c.id).textContent=c.checked;
+      var p=c.worth-c.start,b=$("pl-"+c.id);
+      b.className="badge "+(p>0.005?"pos":p<-0.005?"neg":"flat");
+      b.textContent=(p>0.005?"▲ making +":p<-0.005?"▼ losing -":"")+money(Math.abs(p)).replace("$","$");
+      if(Math.abs(p)<=0.005)b.textContent="no change";
+    });
+    var ranked=d.chains.slice().sort(function(a,b){return (b.worth-b.start)-(a.worth-a.start)});
+    var anyTrades=d.chains.some(function(c){return c.bought>0});
+    if(anyTrades){var w=ranked[0],wp=w.worth-w.start;
+      $("leader").innerHTML=(wp>0?"🏆 Best chain so far: <b style=\"color:"+COLORS[w.id]+"\">"+w.name+"</b> (+"+money(wp)+")":
+        "📉 No chain is making money yet. Least bad: <b style=\"color:"+COLORS[w.id]+"\">"+w.name+"</b> ("+(wp<0?"-":"")+money(Math.abs(wp))+")")+
+        "<small>Ranking: "+ranked.map(function(c,i){var q=c.worth-c.start;return (i+1)+". "+c.name+" "+(q>=0?"+":"-")+money(Math.abs(q))}).join(" · ")+"</small>"}
+
+    // feed
+    var feed=$("feed"),names={};d.chains.forEach(function(c){names[c.id]=c.name});
+    if(!d.events.length){feed.innerHTML='<li class="empty" style="display:block">No trades yet. The bot is watching for safe new coins…</li>'}
+    else{
+      var html="",fresh=[];
+      d.events.forEach(function(e){
+        var id=e.chain+e.type+e.symbol+e.t,isNew=!first&&!seenEv[id];seenEv[id]=1;
+        if(isNew)fresh.push(e);
+        if(filt!=="all"&&e.chain!==filt)return;
+        var amt=e.type==="buy"?"-"+money(e.usd):e.type==="sold"?"+"+money(e.usd):"$0.00";
+        html+='<li class="'+(isNew?"new":"")+'"><div class="ic '+e.type+'">'+ICON[e.type]+'</div>'+
+          '<div class="what"><b>'+VERB[e.type]+' '+esc(e.symbol)+'</b><span class="chip" style="--c:'+(COLORS[e.chain]||"#888")+'">'+(names[e.chain]||e.chain)+'</span>'+
+          '<small>'+ago(e.t)+(e.note?" · "+esc(e.note):"")+'</small></div>'+
+          '<div class="amt '+e.type+'">'+amt+'</div></li>'});
+      feed.innerHTML=html;
+      fresh.slice(0,3).forEach(function(e){
+        var card=$("c-"+e.chain);if(card){card.classList.remove("flash-buy","flash-sold","flash-rugged");
+          void card.offsetWidth;card.classList.add("flash-"+e.type)}});
+      if(fresh.length){var e=fresh[0];toast(ICON[e.type]+" "+(names[e.chain]||e.chain)+": "+VERB[e.type]+" "+e.symbol)}
+    }
+
+
+    // holdings
+    var hb=$("hold");
+    if(!d.holding.length){hb.innerHTML='<div class="empty" style="grid-column:1/-1">Not holding any coins right now.</div>'}
+    else hb.innerHTML=d.holding.map(function(h){
+      var p=Math.max(0,Math.min(100,(h.x-0)/(d.take_profit_x)*100));
+      return '<div class="h" style="border-left:3px solid '+(COLORS[h.chain]||"#888")+'"><b>'+esc(h.symbol)+'</b> <span style="color:var(--mut)">'+(names[h.chain]||"")+'</span>'+
+        '<div class="x '+(h.x>=1?"g":"r")+'">'+h.x.toFixed(2)+'×</div>'+
+        '<div style="color:var(--mut)">peak '+h.peak.toFixed(2)+'× · '+ago(h.since)+'</div>'+
+        '<div class="prog"><i style="width:'+p+'%"></i></div></div>'}).join("");
+
+    if(d.started){var days=(d.now-d.started)/86400;$("runFor").textContent="Running for "+days.toFixed(1)+" days"}
+    drawChart();
+    first=false;
+  }
+  function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+  function drawChart(){
+    var cv=$("chart"),dpr=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+    cv.width=w*dpr;cv.height=h*dpr;var g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
+    if(!state)return;
+    var idx=mode==="worth"?2:1,series=[],tmin=Infinity,tmax=-Infinity,vmin=Infinity,vmax=-Infinity;
+    state.chains.forEach(function(c){var pts=(state.history[c.id]||[]).slice();
+      pts.push([state.now,c.cash,c.worth]);
+      series.push({id:c.id,name:c.name,pts:pts});
+      pts.forEach(function(p){tmin=Math.min(tmin,p[0]);tmax=Math.max(tmax,p[0]);vmin=Math.min(vmin,p[idx]);vmax=Math.max(vmax,p[idx])})});
+    var start=state.chains[0]?state.chains[0].start:500;
+    vmin=Math.min(vmin,start);vmax=Math.max(vmax,start);
+    if(vmax-vmin<1){vmax+=1;vmin-=1}var pad=(vmax-vmin)*.12;vmin-=pad;vmax+=pad;
+    if(tmax-tmin<60)tmin=tmax-60;
+    var L=44,R=8,T=10,B=22;
+    function X(t){return L+(t-tmin)/(tmax-tmin)*(w-L-R)}function Y(v){return T+(1-(v-vmin)/(vmax-vmin))*(h-T-B)}
+    g.font="10px system-ui";g.fillStyle="#8a96ad";g.strokeStyle="#1f2a3d";g.lineWidth=1;
+    for(var i=0;i<=4;i++){var v=vmin+(vmax-vmin)*i/4,y=Y(v);g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();
+      g.fillText("$"+v.toFixed(0),4,y+3)}
+    g.setLineDash([4,4]);g.strokeStyle="#55617a";g.beginPath();g.moveTo(L,Y(start));g.lineTo(w-R,Y(start));g.stroke();g.setLineDash([]);
+    g.fillText("start",w-R-26,Y(start)-4);
+    series.forEach(function(s){g.strokeStyle=COLORS[s.id]||"#888";g.lineWidth=2;g.beginPath();
+      s.pts.forEach(function(p,i){var x=X(p[0]),y=Y(p[idx]);i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();
+      var last=s.pts[s.pts.length-1];g.fillStyle=COLORS[s.id];g.beginPath();g.arc(X(last[0]),Y(last[idx]),3.5,0,7);g.fill()});
+    var lx=L;series.forEach(function(s){g.fillStyle=COLORS[s.id];g.fillRect(lx,h-12,10,3);g.fillStyle="#8a96ad";
+      g.fillText(s.name,lx+14,h-8);lx+=g.measureText(s.name).width+34});
+  }
+  $("tabs").addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;mode=b.dataset.m;
+    Array.prototype.forEach.call(this.children,function(x){x.classList.toggle("on",x===b)});drawChart()});
+  window.addEventListener("resize",drawChart);
+  $("ftabs").addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;filt=b.dataset.f;
+    Array.prototype.forEach.call(this.children,function(x){x.classList.toggle("on",x===b)});
+    if(state){first=true;render(state)}});
+
+  function setLive(ok,txt){$("dot").classList.toggle("off",!ok);$("liveTxt").textContent=txt}
+
+  function poll(){
+    if(DEMO){demoTick();return}
+    fetch("api/data?key="+encodeURIComponent(key),{cache:"no-store"}).then(function(r){
+      if(r.status===403)throw new Error("Wrong key in link");if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})
+    .then(function(d){render(d);setLive(true,"live · updated "+new Date().toLocaleTimeString())})
+    .catch(function(e){setLive(false,"offline: "+e.message)});
+  }
+
+  // ---------- demo mode (sample data so you can see how it looks) ----------
+  var demo=null;
+  function demoInit(){
+    var now=Date.now()/1000,chains=["solana","base","ton"],nm={solana:"Solana",base:"Base",ton:"TON"};
+    demo={t0:now-5*86400,pos:[],seen:{solana:310,base:120,ton:64},rej:{solana:287,base:111,ton:60}};
+    var syms=["WIFHAT","MOONCAT","PEPU","DOGG","BLOB","ZAPP","FROGY","NOVA","KITE","BONKY","GIGA","SNEK","TURBO","HAMI","PUFF"];
+    var t=demo.t0;
+    for(var i=0;i<34;i++){t+=Math.random()*12000+1500;var c=chains[i%7<4?0:i%7<6?1:2];
+      var r=Math.random(),st=r<.62?"rugged":r<.75?"sold":"open";
+      var p={chain:c,symbol:syms[i%syms.length]+(i>14?i:""),t:t,status:st,x:st==="sold"?3+Math.random()*1.5:Math.random()*2.2+.1,
+        peak:0,closed:st==="open"?null:t+Math.random()*20000+600};p.peak=Math.max(p.x,1+Math.random()*1.5);
+      if(p.closed&&p.closed>now)p.closed=now-60;demo.pos.push(p)}
+    demo.nm=nm;demo.chains=chains;
+  }
+  function demoData(){
+    var now=Date.now()/1000,ev=[],hist={},ws=[];
+    demo.chains.forEach(function(c){
+      var spent=0,back=0,hold=0,b=0,s=0,rg=0,o=0,h=[],pts=[];
+      demo.pos.filter(function(p){return p.chain===c}).forEach(function(p){
+        spent+=5;b++;pts.push([p.t,-5]);
+        if(p.status==="sold"){var v=5*p.x*.96-.1;back+=v;s++;pts.push([p.closed,v])}
+        else if(p.status==="rugged"){rg++;pts.push([p.closed,0])}
+        else{o++;hold+=Math.max(0,5*p.x*.96-.1)}});
+      pts.sort(function(a,b){return a[0]-b[0]});var cash=500;h.push([demo.t0,500,500]);
+      pts.forEach(function(p){cash+=p[1];h.push([p[0],cash,cash+(p[0]>now-3600?hold:0)])});
+      hist[c]=h;
+      ws.push({id:c,name:demo.nm[c],start:500,cash:+(500-spent+back).toFixed(2),holding:+hold.toFixed(2),
+        worth:+(500-spent+back+hold).toFixed(2),bought:b,sold:s,rugged:rg,open:o,checked:demo.seen[c],rejected:demo.rej[c]})});
+    demo.pos.forEach(function(p){ev.push({t:p.t,chain:p.chain,type:"buy",symbol:p.symbol,usd:5,note:""});
+      if(p.closed)ev.push({t:p.closed,chain:p.chain,type:p.status,symbol:p.symbol,usd:p.status==="sold"?5*p.x*.96-.1:0,
+        note:p.status==="sold"?p.x.toFixed(1)+"x":"pool emptied"})});
+    ev.sort(function(a,b){return b.t-a.t});
+    var tc=ws.reduce(function(a,w){return a+w.cash},0),tw=ws.reduce(function(a,w){return a+w.worth},0);
+    return {now:now,started:demo.t0,chains:ws,buy_usd:5,take_profit_x:3,total:{start:1500,cash:+tc.toFixed(2),worth:+tw.toFixed(2)},
+      events:ev.slice(0,120),history:hist,
+      holding:demo.pos.filter(function(p){return p.status==="open"}).map(function(p){return{chain:p.chain,symbol:p.symbol,x:p.x,peak:p.peak,since:p.t}})};
+  }
+  function demoTick(){
+    if(!demo)demoInit();
+    else{ // something new happens each tick
+      var now=Date.now()/1000,open=demo.pos.filter(function(p){return p.status==="open"}),r=Math.random();
+      open.forEach(function(p){p.x=Math.max(.05,p.x*(0.85+Math.random()*.4));p.peak=Math.max(p.peak,p.x)});
+      if(r<.45||!open.length){var c=demo.chains[Math.floor(Math.random()*3)];demo.seen[c]+=Math.ceil(Math.random()*6);
+        demo.pos.push({chain:c,symbol:["ROCKO","LUMI","YETI","MOCHI","ZEST","PIXL"][Math.floor(Math.random()*6)],t:now,status:"open",x:1,peak:1,closed:null})}
+      else{var p=open[Math.floor(Math.random()*open.length)];
+        if(r<.62){p.status="sold";p.x=3+Math.random();p.closed=now}else{p.status="rugged";p.closed=now}}
+    }
+    render(demoData());setLive(true,"DEMO – sample data, not real");
+  }
+
+  poll();setInterval(poll,DEMO?6000:10000);
+})();
+</script>
+</body>
+</html>

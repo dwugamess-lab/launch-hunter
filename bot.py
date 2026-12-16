@@ -1,0 +1,833 @@
+"""
+Launch Hunter - PRETEND-MONEY (paper trading) bot.
+
+What it does, in plain words:
+  1. Every minute it looks for brand-new coins on Solana, Base and TON.
+  2. Each new coin goes through safety checks. Any red flag = skip.
+  3. If a coin passes, it "buys" $5 with PRETEND money (no wallet, no real money).
+  4. It watches every coin it holds. Price 3x or more -> "sells".
+     Money pulled out of the pool (rug pull) -> marked as lost ($0).
+  5. Every day it sends a Telegram report, split by blockchain, plus a total.
+     Telegram commands: /status  /open  /report  /help
+
+This file never touches a wallet, a private key or a seed phrase.
+"""
+
+import json
+import logging
+import os
+import sqlite3
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # very old Python
+    ZoneInfo = None
+
+
+# ---------------------------------------------------------------- settings --
+
+def load_env(path=".env"):
+    """Read KEY=VALUE lines from .env into the environment (no extra library)."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+load_env(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+
+def env(name, default, cast=str):
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return cast(raw)
+    except ValueError:
+        return default
+
+
+TELEGRAM_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
+CHAINS = [c.strip() for c in env("CHAINS", "solana,base,ton").split(",") if c.strip()]
+BUY_USD = env("BUY_USD", 5.0, float)
+TAKE_PROFIT_X = env("TAKE_PROFIT_X", 3.0, float)
+MIN_LIQUIDITY_USD = env("MIN_LIQUIDITY_USD", 5000.0, float)
+MAX_PAIR_AGE_MIN = env("MAX_PAIR_AGE_MIN", 120.0, float)
+MIN_SELLS_1H = env("MIN_SELLS_1H", 5, int)          # proof people CAN sell
+MAX_TOP_HOLDER_PCT = env("MAX_TOP_HOLDER_PCT", 20.0, float)
+MIN_LP_LOCKED_PCT = env("MIN_LP_LOCKED_PCT", 80.0, float)
+MAX_TAX_PCT = env("MAX_TAX_PCT", 10.0, float)
+RUG_LIQUIDITY_USD = env("RUG_LIQUIDITY_USD", 500.0, float)
+RUG_DROP_X = env("RUG_DROP_X", 0.05, float)          # price fell to 5% of entry = treat as dead
+SLIPPAGE_PCT = env("SLIPPAGE_PCT", 2.0, float)
+MAX_BUYS_PER_HOUR = env("MAX_BUYS_PER_HOUR", 5, int)  # per chain
+MAX_OPEN_PER_CHAIN = env("MAX_OPEN_PER_CHAIN", 100, int)
+START_WALLET_USD = env("START_WALLET_USD", 500.0, float)   # pretend money per chain
+DASHBOARD_PORT = env("DASHBOARD_PORT", 8080, int)
+DASHBOARD_KEY = env("DASHBOARD_KEY", "")
+PUBLIC_URL = env("PUBLIC_URL", "")                         # e.g. http://123.45.67.89:8080
+POLL_SECONDS = env("POLL_SECONDS", 60, int)
+REPORT_HOUR = env("REPORT_HOUR", 9, int)
+TIMEZONE = env("TIMEZONE", "Asia/Singapore")
+DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper.db"))
+
+# Network fee per trade side, in US$ (rough, change in .env if fees move).
+FEE_USD = {
+    "solana": env("FEE_USD_SOLANA", 0.02, float),
+    "base": env("FEE_USD_BASE", 0.05, float),
+    "ton": env("FEE_USD_TON", 0.25, float),
+}
+CHAIN_NAMES = {"solana": "Solana", "base": "Base", "ton": "TON"}
+GOPLUS_CHAIN_ID = {"base": "8453"}
+
+DEX = "https://api.dexscreener.com"
+RUGCHECK = "https://api.rugcheck.xyz"
+GOPLUS = "https://api.gopluslabs.io"
+TONAPI = "https://tonapi.io"
+GECKO = "https://api.geckoterminal.com/api/v2"
+GECKO_NET = {"solana": "solana", "base": "base", "ton": "ton"}
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("launchbot")
+
+
+def tz():
+    if ZoneInfo:
+        try:
+            return ZoneInfo(TIMEZONE)
+        except Exception:
+            pass
+    return timezone(timedelta(hours=8))
+
+
+def now_ts():
+    return time.time()
+
+
+# ------------------------------------------------------------------- http --
+
+_session = requests.Session()
+_session.headers["User-Agent"] = "launch-hunter-paper/1.0"
+
+
+def get_json(url, params=None, tries=3):
+    """GET a URL and return JSON, or None. Waits and retries on rate limits."""
+    for attempt in range(tries):
+        try:
+            r = _session.get(url, params=params, timeout=20)
+            if r.status_code == 429:
+                time.sleep(5 * (attempt + 1))
+                continue
+            if r.status_code >= 400:
+                log.debug("HTTP %s for %s", r.status_code, url)
+                return None
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            log.debug("request failed %s: %s", url, e)
+            time.sleep(2 * (attempt + 1))
+    return None
+
+
+def fnum(x, default=0.0):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+def same_addr(chain, a, b):
+    if not a or not b:
+        return False
+    return a.lower() == b.lower() if chain == "base" else a == b
+
+
+# --------------------------------------------------------------- database --
+
+class DB:
+    def __init__(self, path):
+        self.lock = threading.Lock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS seen(
+                chain TEXT, token TEXT, symbol TEXT, first_seen REAL,
+                decision TEXT, reason TEXT, PRIMARY KEY(chain, token));
+            CREATE TABLE IF NOT EXISTS positions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chain TEXT, token TEXT, symbol TEXT, pair TEXT,
+                opened_at REAL, entry_price REAL, amount REAL, cost_usd REAL,
+                sell_tax REAL, status TEXT, peak_x REAL DEFAULT 1,
+                last_price REAL, closed_at REAL, exit_price REAL,
+                proceeds_usd REAL, note TEXT);
+            CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS history(t REAL, chain TEXT, cash REAL, worth REAL);
+            """
+        )
+        self.conn.commit()
+
+    def q(self, sql, args=()):
+        with self.lock:
+            return self.conn.execute(sql, args).fetchall()
+
+    def x(self, sql, args=()):
+        with self.lock:
+            cur = self.conn.execute(sql, args)
+            self.conn.commit()
+            return cur
+
+    def get(self, k, default=None):
+        rows = self.q("SELECT v FROM kv WHERE k=?", (k,))
+        return rows[0]["v"] if rows else default
+
+    def put(self, k, v):
+        self.x("INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)", (k, str(v)))
+
+
+# -------------------------------------------------------------- discovery --
+
+class _LowerSet(set):
+    """Base addresses ignore capital letters, so store them all lowercase."""
+    def add(self, x):
+        super().add(x.lower())
+
+
+def discover(chains):
+    """Return {chain: set(token addresses)} of recently listed coins."""
+    found = {c: _LowerSet() if c == "base" else set() for c in chains}
+    for path in ("/token-profiles/latest/v1", "/token-boosts/latest/v1"):
+        data = get_json(DEX + path) or []
+        if isinstance(data, dict):
+            data = [data]
+        for item in data:
+            c = item.get("chainId")
+            addr = item.get("tokenAddress")
+            if c in found and addr:
+                found[c].add(addr)
+    for c in found:  # GeckoTerminal: brand-new pools on each chain
+        data = get_json(f"{GECKO}/networks/{GECKO_NET.get(c, c)}/new_pools", tries=2) or {}
+        for pool in (data.get("data") or []) if isinstance(data, dict) else []:
+            rel = pool.get("relationships") or {}
+            for side in ("base_token", "quote_token"):
+                tid = ((rel.get(side) or {}).get("data") or {}).get("id", "")
+                if "_" in tid:
+                    found[c].add(tid.split("_", 1)[1])
+        time.sleep(2.2)
+    if "solana" in found:
+        data = get_json(RUGCHECK + "/v1/stats/new_tokens") or []
+        if isinstance(data, list):
+            for item in data[:100]:
+                if isinstance(item, dict):
+                    addr = item.get("mint") or item.get("address") or item.get("tokenAddress")
+                    if addr:
+                        found["solana"].add(addr)
+    return found
+
+
+def best_pairs(chain, tokens):
+    """DexScreener: biggest-liquidity pool for each token. {token: pair_dict}"""
+    out = {}
+    tokens = list(tokens)
+    for i in range(0, len(tokens), 30):
+        batch = tokens[i:i + 30]
+        data = get_json(f"{DEX}/tokens/v1/{chain}/{','.join(batch)}") or []
+        if isinstance(data, dict):
+            data = data.get("pairs") or []
+        for p in data:
+            base = (p.get("baseToken") or {}).get("address")
+            for t in batch:
+                if same_addr(chain, base, t):
+                    liq = fnum((p.get("liquidity") or {}).get("usd"))
+                    if t not in out or liq > fnum((out[t].get("liquidity") or {}).get("usd")):
+                        out[t] = p
+        time.sleep(0.3)
+    return out
+
+
+# ---------------------------------------------------------- safety checks --
+
+def market_checks(pair):
+    """Checks every chain gets, using DexScreener numbers. Returns reason or None."""
+    liq = fnum((pair.get("liquidity") or {}).get("usd"))
+    if liq < MIN_LIQUIDITY_USD:
+        return f"pool too small (${liq:,.0f})"
+    created = pair.get("pairCreatedAt")
+    if not created:
+        return "no launch time"
+    age_min = (now_ts() * 1000 - fnum(created)) / 60000
+    if age_min > MAX_PAIR_AGE_MIN:
+        return "too old (not a fresh launch)"
+    if fnum(pair.get("priceUsd")) <= 0:
+        return "no price"
+    h1 = (pair.get("txns") or {}).get("h1") or {}
+    if fnum(h1.get("sells")) < MIN_SELLS_1H:
+        return "too few sells (may be unsellable)"
+    return None
+
+
+def check_solana(token):
+    """RugCheck. Returns (reason_or_None, sell_tax)."""
+    s = get_json(f"{RUGCHECK}/v1/tokens/{token}/report/summary")
+    if not isinstance(s, dict):
+        return "safety data unavailable", 0
+    for r in s.get("risks") or []:
+        name = (r.get("name") or "").lower()
+        level = (r.get("level") or "").lower()
+        if level == "danger":
+            return f"danger: {r.get('name')}", 0
+        if "mint authority" in name or "freeze authority" in name:
+            return r.get("name"), 0
+        if ("top" in name and "holder" in name) or "single holder" in name:
+            return r.get("name"), 0
+    lp = s.get("lpLockedPct")
+    if lp is not None and fnum(lp) < MIN_LP_LOCKED_PCT:
+        return f"pool money not locked ({fnum(lp):.0f}%)", 0
+    full = get_json(f"{RUGCHECK}/v1/tokens/{token}/report")
+    if isinstance(full, dict):
+        if full.get("rugged"):
+            return "already rugged", 0
+        if full.get("mintAuthority"):
+            return "creator can print more coins", 0
+        if full.get("freezeAuthority"):
+            return "creator can freeze wallets", 0
+        # (big-holder risk is already flagged in the summary's risk list,
+        #  which knows to ignore the trading pool's own wallet)
+    else:
+        return "safety data unavailable", 0
+    return None, 0
+
+
+def check_solana_goplus(token):
+    """Second opinion for Solana from GoPlus. Returns reason or None."""
+    data = get_json(f"{GOPLUS}/api/v1/solana/token_security", {"contract_addresses": token}, tries=2)
+    info = ((data or {}).get("result") or {}).get(token)
+    if not isinstance(info, dict):
+        return None  # no second opinion available; RugCheck already passed it
+    traps = {"mintable": "creator can print more coins", "freezable": "creator can freeze wallets",
+             "closable": "creator can close accounts", "balance_mutable_authority": "creator can change balances"}
+    for key, why in traps.items():
+        if str((info.get(key) or {}).get("status", "0")) == "1":
+            return f"GoPlus: {why}"
+    if str(info.get("non_transferable", "0")) == "1":
+        return "GoPlus: coin can't be moved"
+    if info.get("transfer_hook"):
+        return "GoPlus: hidden transfer code"
+    fee = info.get("transfer_fee") or {}
+    if fee and fnum((fee.get("current_fee_rate") or fee.get("fee_rate") or 0)) * 100 > MAX_TAX_PCT:
+        return "GoPlus: transfer tax too high"
+    return None
+
+
+def check_honeypot_is(token, chain_id):
+    """Second opinion for Base: honeypot.is pretends to buy AND sell. Returns reason or None."""
+    data = get_json("https://api.honeypot.is/v2/IsHoneypot",
+                    {"address": token, "chainID": chain_id}, tries=2)
+    if not isinstance(data, dict):
+        return None  # site not reachable; GoPlus already passed it
+    hp = data.get("honeypotResult") or {}
+    if hp.get("isHoneypot"):
+        return "honeypot.is: can't sell (" + str(hp.get("honeypotReason") or "trap") + ")"
+    sim = data.get("simulationResult") or {}
+    if data.get("simulationSuccess") is False:
+        return "honeypot.is: test sell failed"
+    if fnum(sim.get("sellTax")) > MAX_TAX_PCT or fnum(sim.get("buyTax")) > MAX_TAX_PCT:
+        return f"honeypot.is: tax too high (buy {fnum(sim.get('buyTax')):.0f}%, sell {fnum(sim.get('sellTax')):.0f}%)"
+    return None
+
+
+def check_evm(chain, token):
+    """GoPlus for Base. Returns (reason_or_None, sell_tax_fraction)."""
+    data = get_json(f"{GOPLUS}/api/v1/token_security/{GOPLUS_CHAIN_ID[chain]}",
+                    {"contract_addresses": token})
+    res = ((data or {}).get("result") or {})
+    info = res.get(token.lower()) or res.get(token)
+    if not isinstance(info, dict) or not info:
+        return "safety data unavailable", 0
+    flags = {
+        "is_honeypot": "honeypot (can't sell)",
+        "cannot_sell_all": "can't sell everything",
+        "hidden_owner": "hidden owner",
+        "owner_change_balance": "owner can change balances",
+        "selfdestruct": "contract can self-destruct",
+        "transfer_pausable": "trading can be paused",
+        "slippage_modifiable": "owner can change tax",
+        "is_mintable": "creator can print more coins",
+        "is_blacklisted": "has a blacklist",
+        "can_take_back_ownership": "owner can take control back",
+        "trading_cooldown": "trading cooldown trap",
+    }
+    for key, why in flags.items():
+        if str(info.get(key, "0")) == "1":
+            return why, 0
+    if str(info.get("is_open_source", "0")) != "1":
+        return "code not public", 0
+    buy_tax = fnum(info.get("buy_tax"))
+    sell_tax = fnum(info.get("sell_tax"))
+    if info.get("sell_tax") in (None, ""):
+        # GoPlus doesn't know the tax yet: honeypot.is MUST do a test sell, or we skip
+        sim = get_json("https://api.honeypot.is/v2/IsHoneypot",
+                       {"address": token, "chainID": GOPLUS_CHAIN_ID[chain]}, tries=2)
+        if not isinstance(sim, dict) or not sim.get("simulationSuccess"):
+            return "tax unknown and test sell not possible", 0
+        sell_tax = fnum((sim.get("simulationResult") or {}).get("sellTax")) / 100
+        buy_tax = fnum((sim.get("simulationResult") or {}).get("buyTax")) / 100
+    if buy_tax * 100 > MAX_TAX_PCT or sell_tax * 100 > MAX_TAX_PCT:
+        return f"tax too high (buy {buy_tax:.0%}, sell {sell_tax:.0%})", 0
+    lp_holders = info.get("lp_holders") or []
+    if lp_holders:
+        locked = sum(fnum(h.get("percent")) for h in lp_holders
+                     if str(h.get("is_locked")) == "1"
+                     or (h.get("address") or "").lower().startswith("0x000000000000000000000000000000000000dead")
+                     or (h.get("address") or "") == "0x0000000000000000000000000000000000000000")
+        if locked * 100 < MIN_LP_LOCKED_PCT:
+            return f"pool money not locked ({locked:.0%})", 0
+    else:
+        return "pool lock unknown", 0
+    for h in (info.get("holders") or [])[:5]:
+        if str(h.get("is_contract")) == "1" or str(h.get("is_locked")) == "1":
+            continue
+        if fnum(h.get("percent")) * 100 > MAX_TOP_HOLDER_PCT:
+            return f"one wallet holds {fnum(h.get('percent')):.0%}", 0
+        break
+    return None, sell_tax
+
+
+def check_ton(token, pair):
+    """tonapi.io for TON jettons. Returns (reason_or_None, sell_tax)."""
+    info = get_json(f"{TONAPI}/v2/jettons/{token}")
+    if not isinstance(info, dict) or not info:
+        return "safety data unavailable", 0
+    if str(info.get("verification", "")).lower() == "blacklist":
+        return "on TON scam blacklist", 0
+    if info.get("mintable") and info.get("admin"):
+        return "creator can print more coins", 0
+    supply = fnum(info.get("total_supply"))
+    hold = get_json(f"{TONAPI}/v2/jettons/{token}/holders", {"limit": 10})
+    addrs = (hold or {}).get("addresses") if isinstance(hold, dict) else None
+    if not addrs or supply <= 0:
+        return "holder data unavailable", 0
+    pool = (pair.get("pairAddress") or "")
+    parsed = get_json(f"{TONAPI}/v2/address/{pool}/parse") if pool else None
+    pool_raw = (parsed or {}).get("raw_form", "") if isinstance(parsed, dict) else ""
+    for h in addrs:
+        owner = ((h.get("owner") or {}).get("address") or "")
+        if pool_raw and owner == pool_raw:
+            continue
+        name = ((h.get("owner") or {}).get("name") or "").lower()
+        # skip the trading pool itself and known DEX/lock contracts
+        if (pool and owner and (owner == pool or owner.endswith(pool[-20:]))) or \
+           any(w in name for w in ("ston", "dedust", "pool", "vault", "lock", "burn")):
+            continue
+        pct = fnum(h.get("balance")) / supply * 100
+        if pct > MAX_TOP_HOLDER_PCT:
+            return f"one wallet holds {pct:.0f}%", 0
+        break
+    return None, 0
+
+
+def safety_check(chain, token, pair):
+    reason = market_checks(pair)
+    if reason:
+        return reason, 0
+    if chain == "solana":
+        reason, tax = check_solana(token)
+        if reason is None:
+            reason = check_solana_goplus(token)
+        return reason, tax
+    if chain in GOPLUS_CHAIN_ID:
+        reason, tax = check_evm(chain, token)
+        if reason is None:
+            reason = check_honeypot_is(token, GOPLUS_CHAIN_ID[chain])
+        return reason, tax
+    if chain == "ton":
+        return check_ton(token, pair)
+    return "chain not supported", 0
+
+
+# ------------------------------------------------------------ paper trades --
+
+class PaperTrader:
+    def __init__(self, db):
+        self.db = db
+
+    def buys_last_hour(self, chain):
+        return self.db.q("SELECT COUNT(*) n FROM positions WHERE chain=? AND opened_at>?",
+                         (chain, now_ts() - 3600))[0]["n"]
+
+    def open_count(self, chain):
+        return self.db.q("SELECT COUNT(*) n FROM positions WHERE chain=? AND status='open'",
+                         (chain,))[0]["n"]
+
+    def cash(self, chain):
+        r = self.db.q("SELECT COALESCE(SUM(cost_usd),0) spent,"
+                      " COALESCE(SUM(proceeds_usd),0) back FROM positions WHERE chain=?", (chain,))[0]
+        return START_WALLET_USD - r["spent"] + r["back"]
+
+    def buy(self, chain, token, pair, sell_tax):
+        price = fnum(pair.get("priceUsd"))
+        fee = FEE_USD.get(chain, 0.1)
+        fill = price * (1 + SLIPPAGE_PCT / 100)          # we pay a bit more than screen price
+        amount = max(BUY_USD - fee, 0) / fill
+        sym = (pair.get("baseToken") or {}).get("symbol") or "?"
+        self.db.x(
+            "INSERT INTO positions(chain, token, symbol, pair, opened_at, entry_price, amount,"
+            " cost_usd, sell_tax, status, last_price) VALUES(?,?,?,?,?,?,?,?,?, 'open', ?)",
+            (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, BUY_USD,
+             sell_tax, price))
+        log.info("PAPER BUY %s %s at $%.10g", chain, sym, fill)
+        return sym
+
+    def value_now(self, pos, price):
+        fee = FEE_USD.get(pos["chain"], 0.1)
+        gross = pos["amount"] * price * (1 - SLIPPAGE_PCT / 100) * (1 - (pos["sell_tax"] or 0))
+        return max(gross - fee, 0.0)
+
+    def update(self, notify):
+        """Check every open position: 3x -> sell, rugged -> 0."""
+        by_chain = {}
+        for p in self.db.q("SELECT * FROM positions WHERE status='open'"):
+            by_chain.setdefault(p["chain"], []).append(p)
+        for chain, poss in by_chain.items():
+            pairs = best_pairs(chain, {p["token"] for p in poss})
+            for p in poss:
+                pair = pairs.get(p["token"])
+                if pair is None:
+                    miss = int(self.db.get(f"miss:{p['id']}", 0)) + 1
+                    self.db.put(f"miss:{p['id']}", miss)
+                    if miss >= 10:  # gone for ~10 checks in a row
+                        self.close(p, 0, 0.0, "rugged", "pool disappeared", notify)
+                    continue
+                self.db.put(f"miss:{p['id']}", 0)
+                price = fnum(pair.get("priceUsd"))
+                liq = fnum((pair.get("liquidity") or {}).get("usd"))
+                x = price / p["entry_price"] if p["entry_price"] else 0
+                self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?) WHERE id=?",
+                          (price, x, p["id"]))
+                if liq < RUG_LIQUIDITY_USD or x <= RUG_DROP_X:
+                    self.close(p, price, 0.0, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
+                elif x >= TAKE_PROFIT_X:
+                    self.close(p, price, self.value_now(p, price), "sold", f"{x:.1f}x", notify)
+
+    def close(self, p, price, proceeds, status, note, notify):
+        self.db.x("UPDATE positions SET status=?, closed_at=?, exit_price=?, proceeds_usd=?,"
+                  " note=? WHERE id=?", (status, now_ts(), price, proceeds, note, p["id"]))
+        name = CHAIN_NAMES.get(p["chain"], p["chain"])
+        if status == "sold":
+            notify(f"✅ {name}: sold {p['symbol']} at {note}. "
+                   f"${p['cost_usd']:.2f} → ${proceeds:.2f} (pretend money)")
+        else:
+            notify(f"❌ {name}: {p['symbol']} rugged ({note}). Lost ${p['cost_usd']:.2f} (pretend money)")
+        log.info("CLOSE %s %s %s %s", p["chain"], p["symbol"], status, note)
+
+
+# ----------------------------------------------------------------- reports --
+
+def chain_stats(db, chain, since=0.0):
+    rows = db.q("SELECT * FROM positions WHERE chain=? AND opened_at>=?", (chain, since))
+    seen = db.q("SELECT decision, COUNT(*) n FROM seen WHERE chain=? AND first_seen>=? GROUP BY decision",
+                (chain, since))
+    seen = {r["decision"]: r["n"] for r in seen}
+    s = {"checked": sum(seen.values()), "rejected": seen.get("rejected", 0),
+         "bought": len(rows), "sold": 0, "rugged": 0, "open": 0,
+         "spent": 0.0, "got_back": 0.0, "open_value": 0.0, "best": None}
+    for p in rows:
+        s["spent"] += p["cost_usd"]
+        if p["status"] == "sold":
+            s["sold"] += 1
+            s["got_back"] += p["proceeds_usd"] or 0
+        elif p["status"] == "rugged":
+            s["rugged"] += 1
+        else:
+            s["open"] += 1
+            fee = FEE_USD.get(chain, 0.1)
+            val = p["amount"] * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0)) - fee
+            s["open_value"] += max(val, 0)
+        if s["best"] is None or (p["peak_x"] or 0) > (s["best"]["peak_x"] or 0):
+            s["best"] = p
+    s["net"] = s["got_back"] + s["open_value"] - s["spent"]
+    return s
+
+
+def wallet(db, chain):
+    """Pretend wallet right now: cash left, value of coins held, total worth."""
+    s = chain_stats(db, chain, 0)
+    cash = START_WALLET_USD - s["spent"] + s["got_back"]
+    return {"id": chain, "name": CHAIN_NAMES.get(chain, chain), "start": START_WALLET_USD,
+            "cash": round(cash, 2), "holding": round(s["open_value"], 2),
+            "worth": round(cash + s["open_value"], 2), "bought": s["bought"], "sold": s["sold"],
+            "rugged": s["rugged"], "open": s["open"], "checked": s["checked"],
+            "rejected": s["rejected"]}
+
+
+def fmt_block(title, s):
+    lines = [title,
+             f"Coins checked: {s['checked']}  (failed safety: {s['rejected']})",
+             f"Pretend buys: {s['bought']}  → sold at 3x: {s['sold']} | rugged: {s['rugged']} | still holding: {s['open']}",
+             f"Spent ${s['spent']:.2f} | got back ${s['got_back']:.2f} | holding worth ${s['open_value']:.2f}",
+             f"Profit/loss: {'+' if s['net'] >= 0 else '-'}${abs(s['net']):.2f}"]
+    if s["best"] is not None and (s["best"]["peak_x"] or 0) > 0:
+        lines.append(f"Best coin: {s['best']['symbol']} (peaked {s['best']['peak_x']:.1f}x)")
+    return "\n".join(lines)
+
+
+def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
+    parts = [heading]
+    total = None
+    for c in CHAINS:
+        s = chain_stats(db, c, since)
+        parts.append(fmt_block(f"\n🔹 {CHAIN_NAMES.get(c, c)}", s))
+        if total is None:
+            total = dict(s)
+        else:
+            for k in ("checked", "rejected", "bought", "sold", "rugged", "open",
+                      "spent", "got_back", "open_value", "net"):
+                total[k] += s[k]
+    if total:
+        total["best"] = None
+        parts.append(fmt_block("\n🧮 ALL 3 TOGETHER", total))
+    ws = [wallet(db, c) for c in CHAINS]
+    parts.append("\n💰 Pretend wallets now (cash left / total worth):")
+    for w in ws:
+        parts.append(f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}  (started ${w['start']:.0f})")
+    parts.append(f"Total: ${sum(w['cash'] for w in ws):.2f} / ${sum(w['worth'] for w in ws):.2f}"
+                 f"  (started ${START_WALLET_USD * len(ws):.0f})")
+    started = db.get("started_at")
+    if started:
+        days = (now_ts() - float(started)) / 86400
+        parts.append(f"\nRunning for {days:.1f} days. No real money is used.")
+    return "\n".join(parts)
+
+
+def open_list(db):
+    rows = db.q("SELECT * FROM positions WHERE status='open' ORDER BY chain, opened_at")
+    if not rows:
+        return "No coins held right now."
+    out = ["Coins held now (pretend):"]
+    for p in rows[:40]:
+        x = (p["last_price"] or 0) / p["entry_price"] if p["entry_price"] else 0
+        out.append(f"{CHAIN_NAMES.get(p['chain'], p['chain'])} | {p['symbol']} | now {x:.2f}x | peak {p['peak_x']:.2f}x")
+    if len(rows) > 40:
+        out.append(f"...and {len(rows) - 40} more")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- telegram --
+
+class Telegram:
+    def __init__(self, token, chat_id):
+        self.token, self.chat_id = token, str(chat_id)
+        self.enabled = bool(token and chat_id)
+        self.offset = 0
+
+    def send(self, text):
+        if not self.enabled:
+            print("[telegram]", text)
+            return
+        for chunk in [text[i:i + 3900] for i in range(0, len(text), 3900)]:
+            try:
+                _session.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
+                              json={"chat_id": self.chat_id, "text": chunk,
+                                    "disable_web_page_preview": True}, timeout=20)
+            except requests.RequestException as e:
+                log.warning("telegram send failed: %s", type(e).__name__)  # never log the token
+
+    def listen(self, db, stop):
+        """Answer /status /open /report /help, only in YOUR chat."""
+        if not self.enabled:
+            return
+        while not stop.is_set():
+            try:
+                r = _session.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
+                                 params={"timeout": 30, "offset": self.offset}, timeout=40)
+                for u in (r.json().get("result") or []):
+                    self.offset = u["update_id"] + 1
+                    msg = u.get("message") or {}
+                    if str((msg.get("chat") or {}).get("id")) != self.chat_id:
+                        continue
+                    cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
+                    if cmd == "/status":
+                        self.send(build_report(db, 0, "📈 Status since start (PRETEND money)"))
+                    elif cmd == "/report":
+                        self.send(build_report(db, now_ts() - 86400, "📊 Last 24 hours (PRETEND money)"))
+                    elif cmd == "/dashboard":
+                        self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
+                    elif cmd == "/wallet":
+                        ws = [wallet(db, c) for c in CHAINS]
+                        self.send("💰 Pretend wallets (cash left / total worth)\n" + "\n".join(
+                            f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}" for w in ws))
+                    elif cmd == "/open":
+                        self.send(open_list(db))
+                    elif cmd in ("/help", "/start"):
+                        self.send("Commands:\n/status – results since start, split by chain\n"
+                                  "/report – last 24 hours, split by chain\n/open – coins held now")
+            except Exception as e:  # keep listening no matter what
+                log.warning("telegram listen error: %s", type(e).__name__)
+                time.sleep(5)
+
+
+# --------------------------------------------------------------- dashboard --
+
+def dashboard_data(db):
+    ws = [wallet(db, c) for c in CHAINS]
+    events = []
+    for p in db.q("SELECT * FROM positions ORDER BY id DESC LIMIT 150"):
+        events.append({"t": p["opened_at"], "chain": p["chain"], "type": "buy",
+                       "symbol": p["symbol"], "usd": p["cost_usd"], "note": ""})
+        if p["closed_at"]:
+            events.append({"t": p["closed_at"], "chain": p["chain"], "type": p["status"],
+                           "symbol": p["symbol"], "usd": p["proceeds_usd"] or 0,
+                           "note": p["note"] or ""})
+    events.sort(key=lambda e: e["t"], reverse=True)
+    hist = {}
+    for h in db.q("SELECT * FROM history WHERE t>? ORDER BY t", (now_ts() - 14 * 86400,)):
+        hist.setdefault(h["chain"], []).append([h["t"], h["cash"], h["worth"]])
+    holding = []
+    for p in db.q("SELECT * FROM positions WHERE status='open' ORDER BY opened_at DESC LIMIT 60"):
+        x = (p["last_price"] or 0) / p["entry_price"] if p["entry_price"] else 0
+        holding.append({"chain": p["chain"], "symbol": p["symbol"], "x": round(x, 3),
+                        "peak": round(p["peak_x"] or 0, 3), "since": p["opened_at"]})
+    return {"now": now_ts(), "started": fnum(db.get("started_at")), "chains": ws,
+            "buy_usd": BUY_USD, "take_profit_x": TAKE_PROFIT_X,
+            "total": {"start": START_WALLET_USD * len(ws),
+                      "cash": round(sum(w["cash"] for w in ws), 2),
+                      "worth": round(sum(w["worth"] for w in ws), 2)},
+            "events": events[:120], "history": hist, "holding": holding}
+
+
+def snapshot(db):
+    """Save wallet values every 5 minutes for the chart."""
+    last = fnum(db.get("last_snapshot"), 0)
+    if now_ts() - last < 300:
+        return
+    for c in CHAINS:
+        w = wallet(db, c)
+        db.x("INSERT INTO history(t, chain, cash, worth) VALUES(?,?,?,?)",
+             (now_ts(), c, w["cash"], w["worth"]))
+    db.put("last_snapshot", now_ts())
+
+
+def dashboard_key(db):
+    key = DASHBOARD_KEY or db.get("dashboard_key")
+    if not key:
+        key = secrets.token_urlsafe(12)
+        db.put("dashboard_key", key)
+    return key
+
+
+def dashboard_link(db):
+    base = PUBLIC_URL.rstrip("/") if PUBLIC_URL else f"http://YOUR-SERVER-IP:{DASHBOARD_PORT}"
+    return f"{base}/?key={dashboard_key(db)}"
+
+
+def start_dashboard(db):
+    here = os.path.dirname(os.path.abspath(__file__))
+    key = dashboard_key(db)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, body, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            u = urlparse(self.path)
+            if parse_qs(u.query).get("key", [""])[0] != key:
+                return self._send(403, b"Wrong or missing key", "text/plain")
+            if u.path == "/api/data":
+                return self._send(200, json.dumps(dashboard_data(db)).encode(), "application/json")
+            if u.path in ("/", "/index.html"):
+                with open(os.path.join(here, "dashboard.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            self._send(404, b"Not found", "text/plain")
+
+    srv = ThreadingHTTPServer(("0.0.0.0", DASHBOARD_PORT), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    log.info("Dashboard: %s", dashboard_link(db))
+    return srv
+
+
+# -------------------------------------------------------------------- main --
+
+def scan_once(db, trader, notify):
+    found = discover(CHAINS)
+    for chain, tokens in found.items():
+        new = [t for t in tokens
+               if not db.q("SELECT 1 FROM seen WHERE chain=? AND token=?", (chain, t))]
+        if not new:
+            continue
+        pairs = best_pairs(chain, new)
+        for t in new:
+            pair = pairs.get(t)
+            if pair is None:
+                continue  # no pool yet - look again next minute
+            sym = (pair.get("baseToken") or {}).get("symbol") or "?"
+            reason, sell_tax = safety_check(chain, t, pair)
+            if reason is None and trader.open_count(chain) >= MAX_OPEN_PER_CHAIN:
+                reason = "limit: too many coins held"
+            if reason is None and trader.cash(chain) < BUY_USD:
+                reason = "limit: pretend wallet empty"
+            if reason is None and trader.buys_last_hour(chain) >= MAX_BUYS_PER_HOUR:
+                reason = "limit: too many buys this hour"
+            if reason and reason.startswith("limit"):
+                continue  # don't mark as seen; may buy later if still fresh
+            db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason)"
+                 " VALUES(?,?,?,?,?,?)", (chain, t, sym, now_ts(),
+                                         "rejected" if reason else "bought", reason or ""))
+            if reason:
+                log.info("skip %s %s: %s", chain, sym, reason)
+            else:
+                trader.buy(chain, t, pair, sell_tax)
+                notify(f"🟡 {CHAIN_NAMES.get(chain, chain)}: pretend-bought ${BUY_USD:.0f} of {sym} "
+                       f"(passed all safety checks)")
+            time.sleep(0.5)
+
+
+def main():
+    db = DB(DB_PATH)
+    if not db.get("started_at"):
+        db.put("started_at", now_ts())
+    tg = Telegram(TELEGRAM_TOKEN, TELEGRAM_CHAT_ID)
+    trader = PaperTrader(db)
+    stop = threading.Event()
+    start_dashboard(db)
+    threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
+    tg.send(f"🤖 Launch Hunter started (PRETEND money). Watching: "
+            f"{', '.join(CHAIN_NAMES.get(c, c) for c in CHAINS)}. Send /help for commands.")
+    notify = tg.send if os.environ.get("NOTIFY_EVERY_TRADE", "1") == "1" else (lambda m: None)
+    while True:
+        try:
+            scan_once(db, trader, notify)
+            trader.update(notify)
+            snapshot(db)
+            local = datetime.now(tz())
+            today = local.strftime("%Y-%m-%d")
+            if local.hour >= REPORT_HOUR and db.get("last_report") != today:
+                tg.send(build_report(db, now_ts() - 86400, "📊 Daily report – last 24 hours (PRETEND money)")
+                        + "\n\n" + build_report(db, 0, "📈 Since start"))
+                db.put("last_report", today)
+        except Exception as e:
+            log.exception("loop error: %s", e)
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()
