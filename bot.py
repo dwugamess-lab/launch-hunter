@@ -552,8 +552,9 @@ class PaperTrader:
                 else:
                     self.ladder(p, price, x, notify)
 
-    def sell_all(self, chain=None):
-        """Sell every coin held right now (pretend), at the current price. Returns (count, money back)."""
+    def sell_all(self, chain=None, only_profit=False):
+        """Sell every coin held right now (pretend), at the current price. Returns (count, money back).
+        only_profit: sell only coins that are worth more than they cost (counting any part already sold)."""
         rows = self.db.q("SELECT * FROM positions WHERE status='open'" + (" AND chain=?" if chain else ""),
                          (chain,) if chain else ())
         by_chain, n, back = {}, 0, 0.0
@@ -566,9 +567,11 @@ class PaperTrader:
                 price = fnum(pair.get("priceUsd")) if pair else (p["last_price"] or 0)
                 got = self.value_now(p, price) if price > 0 else 0.0
                 total = (p["realized"] or 0) + got
+                if only_profit and total <= p["cost_usd"]:
+                    continue
                 x = price / p["entry_price"] if p["entry_price"] else 0
                 self.db.x("UPDATE positions SET status='sold', closed_at=?, exit_price=?, proceeds_usd=?, note=? WHERE id=?",
-                          (now_ts(), price, total, f"manual sell-all {x:.2f}x", p["id"]))
+                          (now_ts(), price, total, f"manual {'sell-profit' if only_profit else 'sell-all'} {x:.2f}x", p["id"]))
                 n += 1
                 back += got
         log.info("SELL ALL: %d coins, $%.2f back", n, back)
@@ -875,7 +878,18 @@ class Telegram:
                     if str((msg.get("chat") or {}).get("id")) != self.chat_id:
                         continue
                     cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
-                    if cmd == "/sellall":
+                    if cmd in ("/sellallprofit", "/sellprofit"):
+                        parts = (msg.get("text") or "").split()
+                        if len(parts) == 2 and parts[1].lower() == "yes":
+                            self.send("⏳ Selling only the coins that are in profit (pretend money)…")
+                            n, back = self.trader.sell_all(only_profit=True)
+                            self.send(f"✅ Sold {n} coin(s) in profit. ${back:.2f} went back into the accounts.\n"
+                                      "Coins that are down are still held." if n else
+                                      "No coin is in profit right now, so nothing was sold.")
+                        else:
+                            self.send("⚠️ This sells only the coins that are worth MORE than they cost, "
+                                      "at today's price. Coins that are down stay.\nTo confirm, send:  /sellallprofit yes")
+                    elif cmd == "/sellall":
                         parts = (msg.get("text") or "").split()
                         held = db.q("SELECT chain, COUNT(*) n FROM positions WHERE status='open' GROUP BY chain")
                         if not held:
@@ -951,7 +965,8 @@ class Telegram:
                                   "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)\n"
                                   "/reset – start fresh: all accounts back to $500\n"
                                   "/update – download the newest version from GitHub\n"
-                                  "/sellall – sell every coin held right now")
+                                  "/sellall – sell every coin held right now\n"
+                                  "/sellallprofit – sell only the coins in profit")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
