@@ -809,7 +809,7 @@ class Telegram:
             return
         for chunk in [text[i:i + 3900] for i in range(0, len(text), 3900)]:
             try:
-                _session.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
+                requests.post(f"https://api.telegram.org/bot{self.token}/sendMessage",
                               json={"chat_id": self.chat_id, "text": chunk,
                                     "disable_web_page_preview": True}, timeout=20)
             except requests.RequestException as e:
@@ -823,6 +823,7 @@ class Telegram:
         if not self.enabled:
             return
         self.offset = int(fnum(db.get("tg_offset"), 0))
+        log.info("telegram listener started (offset %s)", self.offset)
         if not self.offset:   # first run: ignore old messages waiting in Telegram
             try:
                 old = _session.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
@@ -834,9 +835,18 @@ class Telegram:
                 pass
         while not stop.is_set():
             try:
-                r = _session.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
+                r = requests.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
                                  params={"timeout": 30, "offset": self.offset}, timeout=40)
-                for u in (r.json().get("result") or []):
+                data = r.json()
+                if not data.get("ok"):
+                    log.warning("telegram getUpdates refused: %s %s", data.get("error_code"), data.get("description"))
+                    if data.get("error_code") == 409:   # a webhook or another copy is listening: clear the webhook
+                        requests.get(f"https://api.telegram.org/bot{self.token}/deleteWebhook", timeout=20)
+                    time.sleep(5)
+                    continue
+                if data.get("result"):
+                    log.info("telegram: %d new message(s)", len(data["result"]))
+                for u in data.get("result") or []:
                     self.offset = u["update_id"] + 1
                     self.offset_save(db)            # never handle the same command twice
                     msg = u.get("message") or {}
@@ -907,6 +917,7 @@ class Telegram:
                                   "/update – download the newest version from GitHub")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
+                time.sleep(5)
                 time.sleep(5)
 
 
