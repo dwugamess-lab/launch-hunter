@@ -21,6 +21,11 @@ if [ ! -f .env ]; then
   chmod 600 .env
 fi
 
+if [ ! -f paper.db ]; then
+  echo "== Bringing in today's recorded data (so D1/D2 start with history) =="
+  curl -sfL -o paper.db https://raw.githubusercontent.com/dwugamess-lab/launch-hunter/data/paper.db || rm -f paper.db
+fi
+
 cp launchbot.service /etc/systemd/system/launchbot.service
 systemctl daemon-reload
 systemctl enable --now launchbot
