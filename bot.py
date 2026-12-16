@@ -190,7 +190,8 @@ class DB:
             """
         )
         for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
-                    "realized REAL DEFAULT 0", "next_x REAL"):
+                    "realized REAL DEFAULT 0", "next_x REAL",
+                    "low_x REAL", "after_peak REAL", "watch_until REAL"):
             try:
                 self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
             except sqlite3.OperationalError:
@@ -548,13 +549,34 @@ class PaperTrader:
                 price = fnum(pair.get("priceUsd"))
                 liq = fnum((pair.get("liquidity") or {}).get("usd"))
                 x = price / p["entry_price"] if p["entry_price"] else 0
-                self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?) WHERE id=?",
-                          (price, x, p["id"]))
+                # low_x = lowest point BEFORE the coin first reached the first sell step (e.g. 2.1x)
+                self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?),"
+                          " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END"
+                          " WHERE id=?", (price, x, SMALL_STEPS[0], x, p["id"]))
                 realized = p["realized"] or 0
                 if liq < RUG_LIQUIDITY_USD or x <= RUG_DROP_X:
                     self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
                 else:
                     self.ladder(p, price, x, notify)
+
+    def watch_stopped(self):
+        """Keep watching coins sold by the stop-loss for 24 hours: did they come back?"""
+        rows = self.db.q("SELECT * FROM positions WHERE watch_until>?", (now_ts(),))
+        by_chain = {}
+        for p in rows:
+            by_chain.setdefault(p["chain"], []).append(p)
+        for chain, poss in by_chain.items():
+            try:
+                pairs = best_pairs(chain, {p["token"] for p in poss})
+            except Exception as e:
+                log.warning("watch_stopped: %s", type(e).__name__)
+                continue
+            for p in poss:
+                pair = pairs.get(p["token"])
+                if not pair or not p["entry_price"]:
+                    continue
+                x = fnum(pair.get("priceUsd")) / p["entry_price"]
+                self.db.x("UPDATE positions SET after_peak=MAX(COALESCE(after_peak,0), ?) WHERE id=?", (x, p["id"]))
 
     def sell_all(self, chain=None, only_profit=False):
         """Sell every coin held right now (pretend), at the current price. Returns (count, money back).
@@ -596,6 +618,8 @@ class PaperTrader:
         if x <= STOP_LOSS_X:
             final = self.value_now(p, price)
             self.close(p, price, realized + final, "sold", f"stop-loss {x:.2f}x", notify)
+            self.db.x("UPDATE positions SET watch_until=?, after_peak=? WHERE id=?",
+                      (now_ts() + 86400, x, p["id"]))
             return
         while x >= nxt:
             if nxt >= steps[-1]:
@@ -740,6 +764,36 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
     return "\n".join(parts)
 
 
+def dips_report(db):
+    """Facts to choose the stop-loss: how low did coins dip before winning, and did stopped coins come back?"""
+    since = float(db.get("dips_since", now_ts()))
+    rows = db.q("SELECT * FROM positions WHERE opened_at>=?", (since,))
+    first = SMALL_STEPS[0]
+    win = [p for p in rows if (p["peak_x"] or 0) >= first and p["low_x"] is not None]
+    lows = [p["low_x"] for p in win if p["low_x"] is not None]
+    stopped = [p for p in rows if (p["note"] or "").startswith("stop-loss")]
+    watching = sum(1 for p in stopped if (p["watch_until"] or 0) > now_ts())
+    back1 = sum(1 for p in stopped if (p["after_peak"] or 0) >= 1)
+    back2 = sum(1 for p in stopped if (p["after_peak"] or 0) >= first)
+    rugs = sum(1 for p in rows if p["status"] == "rugged")
+    hrs = (now_ts() - since) / 3600
+    out = [f"📉 Dips report – last {hrs:.0f} hours (PRETEND money)",
+           f"Coins bought: {len(rows)}  |  rugged: {rugs}",
+           f"Current stop-loss: {STOP_LOSS_X:g}x", "",
+           f"🏆 Winners (reached {first:g}x): {len(win)}",
+           "How low they dipped BEFORE winning:",
+           f"  never below 0.9x: {sum(1 for v in lows if v >= 0.9)}",
+           f"  0.75x – 0.9x: {sum(1 for v in lows if 0.75 <= v < 0.9)}",
+           f"  0.6x – 0.75x: {sum(1 for v in lows if 0.6 <= v < 0.75)}",
+           f"  below 0.6x: {sum(1 for v in lows if v < 0.6)}", "",
+           f"🛑 Sold by stop-loss: {len(stopped)}" + (f" ({watching} still being watched)" if watching else ""),
+           f"  came back to 1x or more within 24h: {back1}",
+           f"  went on to {first:g}x or more within 24h: {back2}", "",
+           "Winners that dipped below your stop-loss can't show up here (they were already sold) – "
+           "the 'came back' lines count those."]
+    return "\n".join(out)
+
+
 def open_list(db):
     rows = db.q("SELECT * FROM positions WHERE status='open' ORDER BY chain, opened_at")
     if not rows:
@@ -815,6 +869,7 @@ def reset_all(db):
         db.x(f"DELETE FROM {table}")
     db.x("DELETE FROM kv WHERE k LIKE 'miss:%' OR k IN ('last_snapshot')")
     db.put("started_at", now_ts())
+    db.put("dips_since", now_ts())
     return stamp
 
 
@@ -960,11 +1015,14 @@ class Telegram:
                             f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}" for w in ws))
                     elif cmd == "/dashboard":
                         self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
+                    elif cmd in ("/dips", "/lows"):
+                        self.send(dips_report(db))
                     elif cmd == "/open":
                         self.send(open_list(db))
                     elif cmd in ("/help", "/start"):
                         self.send("Commands:\n/status – results since start, split by chain\n"
                                   "/report – last 24 hours, split by chain\n/open – coins held now\n"
+                                  "/dips – how low coins dipped before winning (to pick the stop-loss)\n"
                                   "/wallet – pretend money left in each account\n"
                                   "/dashboard – D1, your private live screen\n"
                                   "/show – D2, the public showcase link\n"
@@ -1183,6 +1241,8 @@ def main():
     load_settings(db)
     if not db.get("started_at"):
         db.put("started_at", now_ts())
+    if not db.get("dips_since"):
+        db.put("dips_since", now_ts())
     tg = Telegram(TELEGRAM_TOKEN, TELEGRAM_CHAT_ID)
     trader = PaperTrader(db)
     tg.trader = trader
@@ -1196,6 +1256,7 @@ def main():
         try:
             scan_once(db, trader, notify)
             trader.update(notify)
+            trader.watch_stopped()
             snapshot(db)
             local = datetime.now(tz())
             today = local.strftime("%Y-%m-%d")
