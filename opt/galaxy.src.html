@@ -213,7 +213,7 @@ function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){retur
 function when(t){var d=new Date(t*1000),now=new Date(),y=new Date(now);y.setDate(now.getDate()-1);
   var day=d.toDateString()===now.toDateString()?"Today":d.toDateString()===y.toDateString()?"Yesterday":d.toLocaleDateString(undefined,{day:"numeric",month:"short"});
   return day+"<br>"+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)}
-var ICON={buy:"🟣",part:"💰",sold:"✅",rugged:"💥"};
+var ICON={buy:"🟣",part:"💰",sold:"✅",loss:"🛑",rugged:"💥"};
 function showChain(id,h){var pv=document.getElementById("pv");document.getElementById("pbox").style.setProperty("--c",COL[id]);
   var w=h.wallet||{},pl=(w.worth||500)-(w.start||500);
   document.getElementById("pt").innerHTML=esc(NAME[id]).toUpperCase()+" ACCOUNT<small>LAST 2 DAYS · PRETEND MONEY</small>";
@@ -222,8 +222,9 @@ function showChain(id,h){var pv=document.getElementById("pv");document.getElemen
     '<div>PROFIT/LOSS<b class="mono" style="color:'+(pl>=0?"#22f08a":"#ff4766")+'">'+(pl>=0?"+":"−")+money(Math.abs(pl)).slice(1)+'</b></div>'+
     '<div>BUYS<b>'+h.buys+'</b></div><div>WINS / RUGS<b><span style="color:#22f08a">'+h.wins+'</span> / <span style="color:#ff4766">'+h.rugs+'</span></b></div>';
   var rows=(h.events||[]).map(function(e){var amt=e.type==="buy"?'<span style="color:#b9a6ff">−'+money(e.usd).slice(1)+'</span>':
+      e.type==="loss"?'<span style="color:#ff8aa0">−'+money((e.cost||0)-e.usd).slice(1)+' loss</span>':
       e.type==="rugged"?'<span style="color:#ff4766">'+(e.usd>0?"+"+money(e.usd).slice(1)+" (kept)":"$0.00")+'</span>':'<span style="color:#22f08a">+'+money(e.usd).slice(1)+'</span>';
-    var what=e.type==="buy"?"Bought":e.type==="part"?"Part sold":e.type==="sold"?"Sold":"Rug pull";
+    var what=e.type==="buy"?"Bought":e.type==="part"?"Part sold":e.type==="sold"?"Sold":e.type==="loss"?"Stop-loss":"Rug pull";
     return '<div class="pr"><div class="tm">'+when(e.t)+'</div><div class="ic">'+ICON[e.type]+'</div><div class="sy"><b>'+what+' $'+esc(e.symbol)+'</b>'+
       (e.note?'<small>'+esc(e.note)+'</small>':'')+'</div><div class="am mono">'+amt+'</div></div>'}).join("");
   document.getElementById("plist").innerHTML=rows||'<div class="pempty">No trades on '+esc(NAME[id])+' in the last 2 days.<br>Every coin checked failed the safety rules.</div>';
@@ -244,6 +245,7 @@ function onEvent(e){var m=moons[e.chain+e.symbol],p=window["P_"+e.chain]||{x:CX,
     for(k=0;k<(full?70:30);k++)coins.push({x:Math.random()*W,y:-20-Math.random()*H*.5,vx:(Math.random()-.5)*1.5,vy:Math.random()*2,rot:Math.random()*6});
     txt(x,y-20,"+"+money(e.usd),"#22f08a",28);zoomV+=full?.09:.05;flash=1;flashC="#22f08a";slow=full?.25:.6;SFX.win();
     banner(full?"WIN":"PROFIT LOCKED","$"+e.symbol+" · "+NAME[e.chain]+" · "+(e.note||"")+" · +"+money(e.usd),"#22f08a")}
+  else if(e.type==="loss"){rings.push({x:x,y:y,r:10,v:2.2,a:.9,c:"#ff8aa0"});txt(x,y-16,"STOP −"+money((e.cost||0)-e.usd).slice(1),"#ff8aa0",MOB?13:16)}
   else if(e.type==="rugged"){holes.push({x:x,y:y,r:28,l:1.6});rings.push({x:x,y:y,r:80,v:-2,a:1,c:"#ff4766"});txt(x,y-16,"RUG","#ff4766",24);
     zoomV-=.05;flash=.9;flashC="#ff2f55";SFX.rug();
     document.body.animate([{transform:"translate(0,0)"},{transform:"translate(-6px,3px)"},{transform:"translate(6px,-3px)"},{transform:"translate(0,0)"}],{duration:300});
@@ -270,8 +272,8 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;
     x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,vx:-Math.cos(a)*1.5+(Math.random()-.5)*2,vy:-Math.sin(a)*1.5+(Math.random()-.5)*2,t:-i*60,hist:[]})});
   var evs=(d.events||[]).slice().reverse(),fr=[];evs.forEach(function(e){var k=e.chain+e.type+e.symbol+e.t;if(!seenE[k]){seenE[k]=1;fr.push(e)}});
   if(!first)fr.forEach(function(e,i){setTimeout(function(){onEvent(e)},i*2200)});
-  document.getElementById("tick").innerHTML=(d.events||[]).slice(0,24).map(function(e){var c=e.type==="buy"?"#b9a6ff":e.type==="sold"?"#22f08a":"#ff4766";
-    return '<span class="tk"><b style="color:'+COL[e.chain]+'">● '+NAME[e.chain]+'</b> <b style="color:'+c+'">'+(e.type==="buy"?"BUY":e.type==="sold"?"SELL +"+money(e.usd):"RUG")+'</b> $'+String(e.symbol).replace(/</g,"")+(e.note?' <span style="color:#7d89a6">'+String(e.note).replace(/</g,"")+'</span>':'')+'</span>'}).join("");
+  document.getElementById("tick").innerHTML=(d.events||[]).slice(0,24).map(function(e){var c=e.type==="buy"?"#b9a6ff":e.type==="sold"?"#22f08a":e.type==="loss"?"#ff8aa0":"#ff4766";
+    return '<span class="tk"><b style="color:'+COL[e.chain]+'">● '+NAME[e.chain]+'</b> <b style="color:'+c+'">'+(e.type==="buy"?"BUY":e.type==="sold"?"SELL +"+money(e.usd):e.type==="loss"?"STOP −"+money((e.cost||0)-e.usd).slice(1):"RUG")+'</b> $'+String(e.symbol).replace(/</g,"")+(e.note?' <span style="color:#7d89a6">'+String(e.note).replace(/</g,"")+'</span>':'')+'</span>'}).join("");
   first=false}
 LH.start(render,function(ok,s){var e=document.getElementById("st");e.textContent="● "+s;e.style.color=ok?"#22f08a":"#ff4766"});
 })();

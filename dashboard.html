@@ -77,7 +77,7 @@
   .feed li.new{animation:slide .7s ease}
   @keyframes slide{from{opacity:0;transform:translateX(-18px);background:rgba(255,255,255,.06)}to{opacity:1;transform:none}}
   .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;font-size:15px}
-  .ic.buy{background:rgba(255,197,66,.15)} .ic.sold{background:rgba(43,213,118,.15)} .ic.rugged{background:rgba(255,92,108,.15)}
+  .ic.buy{background:rgba(255,197,66,.15)} .ic.sold{background:rgba(43,213,118,.15)} .ic.rugged,.ic.loss{background:rgba(255,92,108,.15)}
   .what b{font-weight:650} .what small{display:block;color:var(--mut);font-size:11px;margin-top:1px}
   .amt{font-variant-numeric:tabular-nums;font-weight:650;text-align:right}
   .amt.buy{color:var(--amber)} .amt.sold{color:var(--green)} .amt.rugged{color:var(--red)}
@@ -136,7 +136,7 @@
   </section>
 
   <section class="panel">
-    <h2>Coins held now <span style="text-transform:none;letter-spacing:0">bar = progress to 3×</span></h2>
+    <h2>Coins held now <span style="text-transform:none;letter-spacing:0">bar = progress to sell-all price</span></h2>
     <div class="hold" id="hold"></div>
   </section>
 
@@ -150,8 +150,8 @@
 (function(){
   "use strict";
   var COLORS={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
-  var ICON={buy:"🟡",sold:"✅",rugged:"❌"};
-  var VERB={buy:"Bought",sold:"Sold at 3×+",rugged:"Rug pull – lost"};
+  var ICON={buy:"🟡",sold:"✅",loss:"🛑",rugged:"❌"};
+  var VERB={buy:"Bought",sold:"Sold",loss:"Stop-loss sold",rugged:"Rug pull – lost"};
   var key=new URLSearchParams(location.search).get("key")||"";
   var DEMO=!key||location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
   var state=null, shown={}, seenEv={}, first=true, mode="worth", filt="all";
@@ -194,15 +194,15 @@
         el.innerHTML='<h3><span class="acct">'+c.name.toUpperCase()+' ACCOUNT</span><span class="badge flat" id="pl-'+c.id+'">$0.00</span></h3>'+
           '<div class="cash" id="cc-'+c.id+'"></div><div class="cashlbl">pretend cash left in the '+c.name+' account (started '+money(c.start)+')</div>'+
           '<div class="bar"><i id="cb-'+c.id+'"></i></div>'+
-          '<div class="stats"><div><b id="s1-'+c.id+'"></b>bought</div><div><b id="s2-'+c.id+'" style="color:var(--green)"></b>sold</div>'+
-          '<div><b id="s3-'+c.id+'" style="color:var(--red)"></b>rugged</div><div><b id="s4-'+c.id+'"></b>holding</div></div>'+
+          '<div class="stats"><div><b id="s1-'+c.id+'"></b>bought</div><div><b id="s2-'+c.id+'" style="color:var(--green)"></b>won</div>'+
+          '<div><b id="s3-'+c.id+'" style="color:var(--red)"></b>lost</div><div><b id="s4-'+c.id+'"></b>holding</div></div>'+
           '<div class="worth">Total worth <b id="cw-'+c.id+'"></b> · checked <b id="ck-'+c.id+'"></b> coins</div>'+
           '<div class="worth">Old rule <b>(all at 3×)</b> would be: <b id="alt-'+c.id+'"></b></div>';
         box.appendChild(el)}
       tween($("cc-"+c.id),"cc"+c.id,c.cash);
       $("cb-"+c.id).style.width=Math.max(0,Math.min(100,c.cash/c.start*100))+"%";
       $("s1-"+c.id).textContent=c.bought;$("s2-"+c.id).textContent=c.sold;
-      $("s3-"+c.id).textContent=c.rugged;$("s4-"+c.id).textContent=c.open;
+      $("s3-"+c.id).textContent=c.rugged+(c.stopped||0);$("s4-"+c.id).textContent=c.open;
       $("cw-"+c.id).textContent=money(c.worth);$("ck-"+c.id).textContent=c.checked;
       if(c.alt_net!==undefined){var ae=$("alt-"+c.id),pv=c.worth-c.start;ae.textContent=(c.alt_net>=0?"+":"-")+money(Math.abs(c.alt_net))+(Math.abs(c.alt_net-pv)<0.01?" (same)":c.alt_net>pv?" ▲ old rule better":" ▼ new rule better");
         ae.style.color=c.alt_net>pv+0.01?"var(--green)":c.alt_net<pv-0.01?"var(--red)":"var(--mut)"}
@@ -227,15 +227,17 @@
         var id=e.chain+e.type+e.symbol+e.t,isNew=!first&&!seenEv[id];seenEv[id]=1;
         if(isNew)fresh.push(e);
         if(filt!=="all"&&e.chain!==filt)return;
-        var amt=e.type==="buy"?"-"+money(e.usd):e.type==="sold"?"+"+money(e.usd):"$0.00";
+        var pl=e.cost!==undefined?e.usd-e.cost:null;   // whole coin closed: show profit or loss, not money back
+        var amt=e.type==="buy"?"-"+money(e.usd):pl!==null?(pl>=0?"+":"−")+money(Math.abs(pl))+(pl>=0?" profit":" loss"):e.type==="sold"?"+"+money(e.usd):"$0.00";
+        var cls=pl!==null?(pl>=0?"sold":"rugged"):e.type;
         html+='<li class="'+(isNew?"new":"")+'"><div class="ic '+e.type+'">'+ICON[e.type]+'</div>'+
           '<div class="what"><b>'+VERB[e.type]+' '+esc(e.symbol)+'</b><span class="chip" style="--c:'+(COLORS[e.chain]||"#888")+'">'+(names[e.chain]||e.chain)+'</span>'+
           '<small>'+ago(e.t)+(e.note?" · "+esc(e.note):"")+'</small></div>'+
-          '<div class="amt '+e.type+'">'+amt+'</div></li>'});
+          '<div class="amt '+cls+'">'+amt+'</div></li>'});
       feed.innerHTML=html;
       fresh.slice(0,3).forEach(function(e){
         var card=$("c-"+e.chain);if(card){card.classList.remove("flash-buy","flash-sold","flash-rugged");
-          void card.offsetWidth;card.classList.add("flash-"+e.type)}});
+          void card.offsetWidth;card.classList.add("flash-"+(e.type==="loss"?"rugged":e.type))}});
       if(fresh.length){var e=fresh[0];toast(ICON[e.type]+" "+(names[e.chain]||e.chain)+": "+VERB[e.type]+" "+e.symbol)}
     }
 

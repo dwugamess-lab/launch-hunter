@@ -246,7 +246,7 @@ function cnt(id,v){document.getElementById(id).textContent=v.toLocaleString()}
 
 function onEvent(e){var i=IDS.indexOf(e.chain),y=laneY(i<0?0:i),x=shipCur[e.chain]||W/2;lanePulse[e.chain]=1;
   var fd=document.getElementById("feedlist"),row=document.createElement("div");row.className="fl";row.style.borderColor=e.type==="buy"?"#7b6cff":e.type==="sold"?"#22f08a":"#ff4766";
-  row.innerHTML='<b style="color:'+COL[e.chain]+'">'+NAME[e.chain]+'</b> · '+(e.type==="buy"?'<b style="color:#b9a6ff">BUY</b>':e.type==="sold"?'<b style="color:#22f08a">SELL +'+money(e.usd)+'</b>':'<b style="color:#ff4766">RUG −$5</b>')+' $'+String(e.symbol).replace(/</g,"");
+  row.innerHTML='<b style="color:'+COL[e.chain]+'">'+NAME[e.chain]+'</b> · '+(e.type==="buy"?'<b style="color:#b9a6ff">BUY</b>':e.type==="sold"?'<b style="color:#22f08a">SELL +'+money(e.usd)+'</b>':e.type==="loss"?'<b style="color:#ff8aa0">STOP −'+money((e.cost||0)-e.usd).slice(1)+'</b>':'<b style="color:#ff4766">RUG −$5</b>')+' $'+String(e.symbol).replace(/</g,"");
   fd.insertBefore(row,fd.firstChild);while(fd.children.length>14)fd.removeChild(fd.lastChild);
   if(e.type==="sold"){var full=!/^50%|^25%/.test(e.note||"");warpT=full?12:6;shake=full?8:4;slow=full?.22:.55;SFX.win();
     for(var k=0;k<(full?16:6);k++)setTimeout(firework,k*(full?260:300));boom(x,y,"#22f08a",full?180:90,7);boom(x,y,"#ffd23f",full?100:40,6);rings.push({x:x,y:y,r:8,v:9,a:1,c:"#22f08a"});

@@ -668,12 +668,15 @@ def chain_stats(db, chain, since=0.0):
                 (chain, since))
     seen = {r["decision"]: r["n"] for r in seen}
     s = {"checked": sum(seen.values()), "rejected": seen.get("rejected", 0),
-         "bought": len(rows), "sold": 0, "rugged": 0, "open": 0,
+         "bought": len(rows), "sold": 0, "stopped": 0, "rugged": 0, "open": 0,
          "spent": 0.0, "got_back": 0.0, "open_value": 0.0, "best": None}
     for p in rows:
         s["spent"] += p["cost_usd"]
         if p["status"] == "sold":
-            s["sold"] += 1
+            if (p["proceeds_usd"] or 0) < p["cost_usd"]:
+                s["stopped"] += 1        # sold, but for less than it cost (stop-loss or manual) = a loss
+            else:
+                s["sold"] += 1
             s["got_back"] += p["proceeds_usd"] or 0
         elif p["status"] == "rugged":
             s["rugged"] += 1
@@ -683,7 +686,7 @@ def chain_stats(db, chain, since=0.0):
             s["got_back"] += p["realized"] or 0
             fee = FEE_USD.get(chain, 0.1)
             left = 1 - (p["sold_frac"] or 0)
-            val = p["amount"] * left * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0)) - fee
+            val = p["amount"] * left * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0)) * (1 - (p["impact"] or 0)) - fee
             s["open_value"] += max(val, 0)
         if s["best"] is None or (p["peak_x"] or 0) > (s["best"]["peak_x"] or 0):
             s["best"] = p
@@ -718,7 +721,7 @@ def wallet(db, chain):
     cash = START_WALLET_USD - s["spent"] + s["got_back"]
     return {"id": chain, "name": CHAIN_NAMES.get(chain, chain), "start": START_WALLET_USD,
             "cash": round(cash, 2), "holding": round(s["open_value"], 2),
-            "worth": round(cash + s["open_value"], 2), "bought": s["bought"], "sold": s["sold"],
+            "worth": round(cash + s["open_value"], 2), "bought": s["bought"], "sold": s["sold"], "stopped": s["stopped"],
             "rugged": s["rugged"], "open": s["open"], "checked": s["checked"],
             "rejected": s["rejected"], "alt_net": round(what_if_half_at_2x(db, chain), 2)}
 
@@ -726,7 +729,8 @@ def wallet(db, chain):
 def fmt_block(title, s):
     lines = [title,
              f"Coins checked: {s['checked']}  (failed safety: {s['rejected']})",
-             f"Pretend buys: {s['bought']}  → sold at 3x: {s['sold']} | rugged: {s['rugged']} | still holding: {s['open']}",
+             f"Pretend buys: {s['bought']}  → sold at a profit: {s['sold']} | sold at a loss: {s['stopped']} | "
+             f"rugged: {s['rugged']} | still holding: {s['open']}",
              f"Spent ${s['spent']:.2f} | got back ${s['got_back']:.2f} | holding worth ${s['open_value']:.2f}",
              f"Profit/loss: {'+' if s['net'] >= 0 else '-'}${abs(s['net']):.2f}"]
     if s["best"] is not None and (s["best"]["peak_x"] or 0) > 0:
@@ -1045,6 +1049,13 @@ class Telegram:
 
 # --------------------------------------------------------------- dashboard --
 
+def close_type(p):
+    """'sold' = sold for more than it cost, 'loss' = sold for less (stop-loss), 'rugged' = rug pull."""
+    if p["status"] == "sold" and (p["proceeds_usd"] or 0) < p["cost_usd"]:
+        return "loss"
+    return p["status"]
+
+
 def dashboard_data(db):
     ws = [wallet(db, c) for c in CHAINS]
     events = []
@@ -1052,9 +1063,9 @@ def dashboard_data(db):
         events.append({"t": p["opened_at"], "chain": p["chain"], "type": "buy",
                        "symbol": p["symbol"], "usd": p["cost_usd"], "note": ""})
         if p["closed_at"]:
-            events.append({"t": p["closed_at"], "chain": p["chain"], "type": p["status"],
+            events.append({"t": p["closed_at"], "chain": p["chain"], "type": close_type(p),
                            "symbol": p["symbol"], "usd": p["proceeds_usd"] or 0,
-                           "note": p["note"] or ""})
+                           "note": p["note"] or "", "cost": p["cost_usd"]})
     for f in db.q("SELECT * FROM fills ORDER BY t DESC LIMIT 100"):
         events.append({"t": f["t"], "chain": f["chain"], "type": "sold", "symbol": f["symbol"],
                        "usd": f["usd"], "note": f["note"]})
@@ -1117,7 +1128,7 @@ def chain_history(db, chain, hours=48):
         if p["opened_at"] >= since:
             ev.append({"t": p["opened_at"], "type": "buy", "symbol": p["symbol"], "usd": p["cost_usd"], "note": ""})
         if p["closed_at"] and p["closed_at"] >= since:
-            ev.append({"t": p["closed_at"], "type": p["status"], "symbol": p["symbol"],
+            ev.append({"t": p["closed_at"], "type": close_type(p), "symbol": p["symbol"],
                        "usd": p["proceeds_usd"] or 0, "note": p["note"] or "", "cost": p["cost_usd"]})
     for f in db.q("SELECT * FROM fills WHERE chain=? AND t>=?", (chain, since)):
         ev.append({"t": f["t"], "type": "part", "symbol": f["symbol"], "usd": f["usd"], "note": f["note"]})
