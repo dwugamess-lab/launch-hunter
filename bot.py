@@ -743,7 +743,7 @@ def open_list(db):
     out = ["Coins held now (pretend):"]
     for p in rows[:40]:
         x = (p["last_price"] or 0) / p["entry_price"] if p["entry_price"] else 0
-        out.append(f"{CHAIN_NAMES.get(p['chain'], p['chain'])} | {p['symbol']} | now {x:.2f}x | peak {p['peak_x']:.2f}x")
+        out.append(f"{CHAIN_NAMES.get(p['chain'], p['chain'])} | {p['symbol']} | peak {p['peak_x']:.2f}x | now {x:.2f}x")
     if len(rows) > 40:
         out.append(f"...and {len(rows) - 40} more")
     return "\n".join(out)
