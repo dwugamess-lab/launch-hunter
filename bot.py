@@ -773,6 +773,20 @@ def load_settings(db):
                 pass
 
 
+def reset_all(db):
+    """Fresh start: every account back to its starting money. A backup copy is kept."""
+    import shutil
+    stamp = datetime.now(tz()).strftime("%Y%m%d-%H%M")
+    with db.lock:
+        db.conn.commit()
+        shutil.copyfile(DB_PATH, DB_PATH.replace(".db", f"-backup-{stamp}.db"))
+    for table in ("positions", "fills", "seen", "history"):
+        db.x(f"DELETE FROM {table}")
+    db.x("DELETE FROM kv WHERE k LIKE 'miss:%' OR k IN ('last_snapshot')")
+    db.put("started_at", now_ts())
+    return stamp
+
+
 def settings_text():
     lines = ["⚙️ Current settings (change with /set name value):"]
     for name, (var, typ, lo, hi, what) in SETTINGS.items():
@@ -815,7 +829,17 @@ class Telegram:
                     if str((msg.get("chat") or {}).get("id")) != self.chat_id:
                         continue
                     cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
-                    if cmd == "/settings":
+                    if cmd == "/reset":
+                        parts = (msg.get("text") or "").split()
+                        if len(parts) == 2 and parts[1].lower() == "yes":
+                            stamp = reset_all(db)
+                            self.send(f"🔄 Fresh start! Every account is back to ${START_WALLET_USD:.0f}. "
+                                      f"Old record saved as a backup ({stamp}). Settings kept.")
+                        else:
+                            self.send("⚠️ This clears ALL pretend trades and puts every account back to "
+                                      f"${START_WALLET_USD:.0f}. A backup of the old record is kept.\n"
+                                      "To confirm, send:  /reset yes")
+                    elif cmd == "/settings":
                         self.send(settings_text())
                     elif cmd == "/set":
                         parts = (msg.get("text") or "").split()
@@ -849,7 +873,8 @@ class Telegram:
                                   "/wallet – pretend money left in each account\n"
                                   "/dashboard – D1, your private live screen\n"
                                   "/show – D2, the public showcase link\n"
-                                  "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)")
+                                  "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)\n"
+                                  "/reset – start fresh: all accounts back to $500")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
