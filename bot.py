@@ -552,6 +552,28 @@ class PaperTrader:
                 else:
                     self.ladder(p, price, x, notify)
 
+    def sell_all(self, chain=None):
+        """Sell every coin held right now (pretend), at the current price. Returns (count, money back)."""
+        rows = self.db.q("SELECT * FROM positions WHERE status='open'" + (" AND chain=?" if chain else ""),
+                         (chain,) if chain else ())
+        by_chain, n, back = {}, 0, 0.0
+        for p in rows:
+            by_chain.setdefault(p["chain"], []).append(p)
+        for ch, poss in by_chain.items():
+            pairs = best_pairs(ch, {p["token"] for p in poss})
+            for p in poss:
+                pair = pairs.get(p["token"])
+                price = fnum(pair.get("priceUsd")) if pair else (p["last_price"] or 0)
+                got = self.value_now(p, price) if price > 0 else 0.0
+                total = (p["realized"] or 0) + got
+                x = price / p["entry_price"] if p["entry_price"] else 0
+                self.db.x("UPDATE positions SET status='sold', closed_at=?, exit_price=?, proceeds_usd=?, note=? WHERE id=?",
+                          (now_ts(), price, total, f"manual sell-all {x:.2f}x", p["id"]))
+                n += 1
+                back += got
+        log.info("SELL ALL: %d coins, $%.2f back", n, back)
+        return n, back
+
     def ladder(self, p, price, x, notify):
         """Big pools: 50% at 2.1x, 25% of what is left at each +1x, all at 10x, rest out if price halves.
         Small pools: 50% at 2.1x, the rest at 3x."""
@@ -853,7 +875,21 @@ class Telegram:
                     if str((msg.get("chat") or {}).get("id")) != self.chat_id:
                         continue
                     cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
-                    if cmd == "/update":
+                    if cmd == "/sellall":
+                        parts = (msg.get("text") or "").split()
+                        held = db.q("SELECT chain, COUNT(*) n FROM positions WHERE status='open' GROUP BY chain")
+                        if not held:
+                            self.send("Nothing to sell: the bot holds no coins right now.")
+                        elif len(parts) == 2 and parts[1].lower() == "yes":
+                            self.send("⏳ Selling every coin held (pretend money)…")
+                            n, back = self.trader.sell_all()
+                            self.send(f"✅ Sold all {n} coins. ${back:.2f} went back into the accounts.\n"
+                                      "The bot keeps hunting for NEW coins. Send /wallet to see the money.")
+                        else:
+                            lines = ", ".join(f"{CHAIN_NAMES.get(r['chain'], r['chain'])} {r['n']}" for r in held)
+                            self.send(f"⚠️ This sells ALL coins held right now ({lines}) at today's price.\n"
+                                      "To confirm, send:  /sellall yes")
+                    elif cmd == "/update":
                         here = os.path.dirname(os.path.abspath(__file__))
                         self.send("⏳ Checking GitHub for a new version…")
                         import subprocess
@@ -914,7 +950,8 @@ class Telegram:
                                   "/show – D2, the public showcase link\n"
                                   "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)\n"
                                   "/reset – start fresh: all accounts back to $500\n"
-                                  "/update – download the newest version from GitHub")
+                                  "/update – download the newest version from GitHub\n"
+                                  "/sellall – sell every coin held right now")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
@@ -1093,6 +1130,7 @@ def main():
         db.put("started_at", now_ts())
     tg = Telegram(TELEGRAM_TOKEN, TELEGRAM_CHAT_ID)
     trader = PaperTrader(db)
+    tg.trader = trader
     stop = threading.Event()
     start_dashboard(db)
     threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
