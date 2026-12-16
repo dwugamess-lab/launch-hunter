@@ -558,6 +558,11 @@ class PaperTrader:
         big = p["tier"] == "ladder"
         steps = LADDER_STEPS if big else SMALL_STEPS
         sold, realized, nxt = p["sold_frac"] or 0, p["realized"] or 0, p["next_x"] or steps[0]
+        if sold == 0:
+            nxt = steps[0]                       # follow the current "half" setting
+        else:                                    # settings may have changed: snap to a valid later step
+            later = [v for v in steps[1:] if v >= nxt - 1e-9]
+            nxt = later[0] if later else steps[-1]
         name = CHAIN_NAMES.get(p["chain"], p["chain"])
         if big and x <= STOP_LOSS_X:
             final = self.value_now(p, price)
@@ -568,16 +573,18 @@ class PaperTrader:
                 final = self.value_now(dict(p, sold_frac=sold), price)
                 self.close(p, price, realized + final, "sold", f"{x:.1f}x (rest sold at {steps[-1]:g}x)", notify)
                 return
-            part = 0.5 if nxt == steps[0] else 0.25 * (1 - sold)
+            first = sold == 0
+            part = 0.5 if first else 0.25 * (1 - sold)
             got = self.value_now(p, price, part)
             sold += part
             realized += got
-            note = f"{'50%' if nxt == steps[0] else '25% of rest'} at {nxt:.1f}x"
+            note = f"{'50%' if first else '25% of rest'} at {nxt:.1f}x"
             self.db.x("INSERT INTO fills(t, pos_id, chain, symbol, frac, usd, x, note) VALUES(?,?,?,?,?,?,?,?)",
                       (now_ts(), p["id"], p["chain"], p["symbol"], part, got, x, note))
             notify(f"💰 {name}: sold {note} of {p['symbol']} → +${got:.2f} (pretend money)")
             log.info("PART SELL %s %s %s $%.2f", p["chain"], p["symbol"], note, got)
-            nxt = steps[steps.index(nxt) + 1]
+            later = [v for v in steps[1:] if v > nxt + 1e-9]
+            nxt = later[0] if later else steps[-1]
         self.db.x("UPDATE positions SET sold_frac=?, realized=?, next_x=? WHERE id=?",
                   (sold, realized, nxt, p["id"]))
 
@@ -717,6 +724,63 @@ def open_list(db):
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- settings --
+# name: (what it changes, type, smallest, largest, explanation)
+SETTINGS = {
+    "pool":    ("MIN_LIQUIDITY_USD", float, 500, 1_000_000, "smallest pool the bot will buy ($)"),
+    "bigpool": ("BIG_POOL_USD", float, 1000, 10_000_000, "pool size that counts as BIG ($)"),
+    "buy":     ("BUY_USD", float, 1, 100, "buy amount for small pools ($)"),
+    "bigbuy":  ("BIG_BUY_USD", float, 1, 500, "buy amount for big pools ($)"),
+    "half":    ("HALF_AT_X", float, 1.2, 20, "sell the first 50% at this price (x)"),
+    "rest":    ("REST_AT_X", float, 1.5, 50, "small pools: sell the rest at this price (x)"),
+    "stop":    ("STOP_LOSS_X", float, 0.05, 0.95, "big pools: sell the rest if price falls to this (x)"),
+    "scan":    ("POLL_SECONDS", int, 10, 600, "seconds between scans"),
+}
+HALF_AT_X = SMALL_STEPS[0]
+REST_AT_X = SMALL_STEPS[-1]
+
+
+def rebuild_steps():
+    """Keep the sell steps in line with the half/rest settings."""
+    global SMALL_STEPS, LADDER_STEPS
+    SMALL_STEPS = [HALF_AT_X, max(REST_AT_X, HALF_AT_X + 0.1)]
+    ladder = [HALF_AT_X]
+    while ladder[-1] + 1 < 10:
+        ladder.append(round(ladder[-1] + 1, 2))
+    LADDER_STEPS = ladder + [10.0]
+
+
+def set_setting(db, name, value, save=True):
+    var, typ, lo, hi, _ = SETTINGS[name]
+    v = typ(float(value))
+    if not lo <= v <= hi:
+        raise ValueError(f"must be between {lo:g} and {hi:g}")
+    globals()[var] = v
+    if name in ("half", "rest"):
+        rebuild_steps()
+    if save:
+        db.put("cfg:" + name, v)
+    return v
+
+
+def load_settings(db):
+    for name in SETTINGS:
+        v = db.get("cfg:" + name)
+        if v is not None:
+            try:
+                set_setting(db, name, v, save=False)
+            except ValueError:
+                pass
+
+
+def settings_text():
+    lines = ["⚙️ Current settings (change with /set name value):"]
+    for name, (var, typ, lo, hi, what) in SETTINGS.items():
+        lines.append(f"{name} = {globals()[var]:g}  – {what}")
+    lines.append("\nExample: /set pool 3000")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- telegram --
 
 class Telegram:
@@ -751,7 +815,20 @@ class Telegram:
                     if str((msg.get("chat") or {}).get("id")) != self.chat_id:
                         continue
                     cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
-                    if cmd == "/status":
+                    if cmd == "/settings":
+                        self.send(settings_text())
+                    elif cmd == "/set":
+                        parts = (msg.get("text") or "").split()
+                        if len(parts) != 3 or parts[1].lower() not in SETTINGS:
+                            self.send("Use: /set name value\nNames: " + ", ".join(SETTINGS) +
+                                      "\nSend /settings to see them all.")
+                        else:
+                            try:
+                                v = set_setting(db, parts[1].lower(), parts[2])
+                                self.send(f"✅ {parts[1].lower()} is now {v:g}. Takes effect right away.")
+                            except ValueError as e:
+                                self.send(f"❌ Not changed: {e}")
+                    elif cmd == "/status":
                         self.send(build_report(db, 0, "📈 Status since start (PRETEND money)"))
                     elif cmd == "/report":
                         self.send(build_report(db, now_ts() - 86400, "📊 Last 24 hours (PRETEND money)"))
@@ -771,7 +848,8 @@ class Telegram:
                                   "/report – last 24 hours, split by chain\n/open – coins held now\n"
                                   "/wallet – pretend money left in each account\n"
                                   "/dashboard – D1, your private live screen\n"
-                                  "/show – D2, the public showcase link")
+                                  "/show – D2, the public showcase link\n"
+                                  "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
@@ -944,6 +1022,7 @@ def scan_once(db, trader, notify):
 
 def main():
     db = DB(DB_PATH)
+    load_settings(db)
     if not db.get("started_at"):
         db.put("started_at", now_ts())
     tg = Telegram(TELEGRAM_TOKEN, TELEGRAM_CHAT_ID)
