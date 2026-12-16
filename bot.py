@@ -1018,8 +1018,9 @@ def start_dashboard(db):
 
         def do_GET(self):
             u = urlparse(self.path)
-            if u.path in ("/show", "/show/"):   # D2: public showcase, no key
-                with open(os.path.join(here, "show.html"), "rb") as f:
+            if u.path in ("/show", "/show/", "/show/a", "/show/b", "/show/c"):   # D2: public showcase, no key
+                page = {"/show/a": "show.html", "/show/c": "arena.html"}.get(u.path, "galaxy.html")  # B is the main D2
+                with open(os.path.join(here, page), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             if u.path == "/show/api":
                 return self._send(200, json.dumps(public_data(db)).encode(), "application/json")
