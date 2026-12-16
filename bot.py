@@ -663,17 +663,23 @@ class Telegram:
                         self.send(build_report(db, 0, "📈 Status since start (PRETEND money)"))
                     elif cmd == "/report":
                         self.send(build_report(db, now_ts() - 86400, "📊 Last 24 hours (PRETEND money)"))
-                    elif cmd == "/dashboard":
-                        self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
+                    elif cmd in ("/show", "/d2"):
+                        base = PUBLIC_URL.rstrip("/") if PUBLIC_URL else f"http://YOUR-SERVER-IP:{DASHBOARD_PORT}"
+                        self.send("D2 - public showcase you can share:\n" + base + "/show")
                     elif cmd == "/wallet":
                         ws = [wallet(db, c) for c in CHAINS]
-                        self.send("💰 Pretend wallets (cash left / total worth)\n" + "\n".join(
+                        self.send("Pretend wallets (cash left / total worth)\n" + "\n".join(
                             f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}" for w in ws))
+                    elif cmd == "/dashboard":
+                        self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
                     elif cmd == "/open":
                         self.send(open_list(db))
                     elif cmd in ("/help", "/start"):
                         self.send("Commands:\n/status – results since start, split by chain\n"
-                                  "/report – last 24 hours, split by chain\n/open – coins held now")
+                                  "/report – last 24 hours, split by chain\n/open – coins held now\n"
+                                  "/wallet – pretend money left in each account\n"
+                                  "/dashboard – D1, your private live screen\n"
+                                  "/show – D2, the public showcase link")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
@@ -706,6 +712,40 @@ def dashboard_data(db):
                       "cash": round(sum(w["cash"] for w in ws), 2),
                       "worth": round(sum(w["worth"] for w in ws), 2)},
             "events": events[:120], "history": hist, "holding": holding}
+
+
+def reason_group(reason):
+    r = (reason or "").lower()
+    if not r:
+        return "passed"
+    if "pool too small" in r or "pool money" in r or "lp" in r or "pool lock" in r:
+        return "pool"
+    if "too old" in r or "launch time" in r:
+        return "fresh"
+    if "sells" in r or "honeypot" in r or "test sell" in r or "can't sell" in r:
+        return "sell"
+    if "print more" in r or "mint" in r or "freeze" in r:
+        return "mint"
+    if "holds" in r or "holder" in r:
+        return "whale"
+    if "tax" in r:
+        return "tax"
+    return "contract"
+
+
+def public_data(db):
+    """Shareable data for D2: totals and coin names only. Nothing private."""
+    d = dashboard_data(db)
+    seen = db.q("SELECT chain, symbol, decision, reason, first_seen FROM seen ORDER BY first_seen DESC LIMIT 40")
+    groups = {}
+    for r in db.q("SELECT reason, COUNT(*) n FROM seen GROUP BY reason"):
+        g = reason_group(r["reason"])
+        groups[g] = groups.get(g, 0) + r["n"]
+    d["scans"] = [{"chain": r["chain"], "symbol": r["symbol"], "ok": r["decision"] == "bought",
+                   "why": reason_group(r["reason"]), "t": r["first_seen"]} for r in seen]
+    d["agents"] = groups
+    d["simulated"] = True
+    return d
 
 
 def snapshot(db):
@@ -750,6 +790,11 @@ def start_dashboard(db):
 
         def do_GET(self):
             u = urlparse(self.path)
+            if u.path in ("/show", "/show/"):   # D2: public showcase, no key
+                with open(os.path.join(here, "show.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/show/api":
+                return self._send(200, json.dumps(public_data(db)).encode(), "application/json")
             if parse_qs(u.query).get("key", [""])[0] != key:
                 return self._send(403, b"Wrong or missing key", "text/plain")
             if u.path == "/api/data":
