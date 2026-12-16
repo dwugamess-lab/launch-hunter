@@ -46,6 +46,28 @@
   .sfxbtn{pointer-events:auto;margin-top:6px;background:#121a30;color:#cfd6f5;border:1px solid #2a3560;border-radius:99px;padding:5px 12px;font-size:12px;cursor:pointer}
   .sfxbtn.on{background:#22f08a;color:#04140b;border-color:#22f08a}
   .foot{position:fixed;bottom:46px;right:16px;font-size:10px;color:#6b7399;z-index:3}
+  .card{cursor:pointer} .card:hover{border-color:rgba(255,255,255,.25)}
+  .hint{position:fixed;left:50%;bottom:52px;transform:translateX(-50%);z-index:3;font-size:12px;color:#aab3d6;background:rgba(10,14,30,.7);
+    border:1px solid rgba(255,255,255,.1);padding:5px 12px;border-radius:99px;pointer-events:none;animation:hintp 3s ease-in-out infinite}
+  @keyframes hintp{50%{opacity:.55}}
+  .pv{position:fixed;inset:0;z-index:20;background:rgba(2,3,10,.6);backdrop-filter:blur(4px);display:none;align-items:center;justify-content:center;padding:14px}
+  .pv.open{display:flex}
+  .pbox{width:min(640px,100%);max-height:88vh;display:flex;flex-direction:column;background:#0b1020;border:1px solid var(--c);border-radius:18px;
+    box-shadow:0 0 40px color-mix(in srgb,var(--c) 45%,transparent);overflow:hidden;animation:pin .35s cubic-bezier(.2,.9,.2,1)}
+  @keyframes pin{from{transform:scale(.85);opacity:0}to{transform:none;opacity:1}}
+  .phead{padding:14px 16px;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 30%,#0b1020),#0b1020);display:flex;justify-content:space-between;align-items:center}
+  .phead .t{font-size:20px;font-weight:900;color:var(--c);letter-spacing:.5px} .phead .t small{display:block;font-size:11px;color:#9aa6c4;font-weight:600;letter-spacing:1px}
+  .pclose{background:#1a2240;border:1px solid #2e3a66;color:#fff;border-radius:10px;width:40px;height:40px;font-size:18px;cursor:pointer}
+  .psum{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px 16px;border-bottom:1px solid #1a2238}
+  .psum div{background:#0f1529;border-radius:10px;padding:8px;text-align:center;font-size:10px;letter-spacing:1px;color:#8a93b8}
+  .psum b{display:block;font-size:18px;color:#fff;letter-spacing:0;margin-top:2px}
+  .plist{overflow:auto;padding:4px 16px 14px}
+  .pr{display:grid;grid-template-columns:74px 26px 1fr auto;gap:8px;align-items:center;padding:8px 0;border-bottom:1px dashed #1a2238;font-size:13px}
+  .pr .tm{color:#7d89a6;font-size:11px;line-height:1.25} .pr .ic{font-size:15px;text-align:center}
+  .pr .sy b{font-weight:800} .pr .sy small{display:block;color:#7d89a6;font-size:11px}
+  .pr .am{font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
+  .pempty{color:#8a93b8;padding:24px;text-align:center}
+  @media(max-width:760px){.hint{position:absolute;top:58vh;bottom:auto}.psum{grid-template-columns:repeat(2,1fr)}}
   @media(max-width:760px){
     #c{position:absolute;height:62vh}
     .top{position:absolute;padding:10px 12px}.big{font-size:28px}.bname{font-size:16px}.logo{width:32px;height:32px}
@@ -67,6 +89,9 @@
 <div class="banner" id="ban"></div>
 <div class="foot">Pretend money only · not financial advice</div>
 <div class="ticker"><div class="in" id="tick">Scanning new coins…</div></div>
+<div class="hint" id="hint">👆 Tap a planet or a card to see its last 2 days</div>
+<div class="pv" id="pv"><div class="pbox" id="pbox"><div class="phead"><div class="t" id="pt"></div><button class="pclose" id="pclose" aria-label="Close">✕</button></div>
+  <div class="psum" id="psum"></div><div class="plist" id="plist"></div></div></div>
 <script>
 /* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
 var LH=(function(){
@@ -226,6 +251,44 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
   if(flash>.01){g.fillStyle=flashC;g.globalAlpha=flash*.35;g.fillRect(0,0,W,H);g.globalAlpha=1;flash*=.92}
 }
 requestAnimationFrame(frame);
+function planetAt(ev){var r=cv.getBoundingClientRect(),x=ev.clientX-r.left,y=ev.clientY-r.top,best=null,bd=1e9;
+  IDS.forEach(function(id){var p=window["P_"+id];if(!p)return;var rr=pSize(id),
+    px=CX+(p.x-CX)*zoom,py=CY+(p.y-CY)*zoom,d=Math.min(Math.hypot(x-px,y-py),Math.hypot(x-px,y-(py-rr-20)));
+    if(d<rr+(MOB?22:18)&&d<bd){bd=d;best=id}});return best}
+cv.addEventListener("click",function(ev){var id=planetAt(ev);if(id)openChain(id)});
+cv.addEventListener("mousemove",function(ev){cv.style.cursor=planetAt(ev)?"pointer":"default"});
+document.getElementById("side").addEventListener("click",function(ev){var c=ev.target.closest(".card");if(c)openChain(c.id.slice(3))});
+document.getElementById("pclose").addEventListener("click",closeChain);
+document.getElementById("pv").addEventListener("click",function(ev){if(ev.target.id==="pv")closeChain()});
+addEventListener("keydown",function(ev){if(ev.key==="Escape")closeChain()});
+function closeChain(){document.getElementById("pv").classList.remove("open")}
+function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function when(t){var d=new Date(t*1000),now=new Date(),y=new Date(now);y.setDate(now.getDate()-1);
+  var day=d.toDateString()===now.toDateString()?"Today":d.toDateString()===y.toDateString()?"Yesterday":d.toLocaleDateString(undefined,{day:"numeric",month:"short"});
+  return day+"<br>"+("0"+d.getHours()).slice(-2)+":"+("0"+d.getMinutes()).slice(-2)}
+var ICON={buy:"🟣",part:"💰",sold:"✅",rugged:"💥"};
+function showChain(id,h){var pv=document.getElementById("pv");document.getElementById("pbox").style.setProperty("--c",COL[id]);
+  var w=h.wallet||{},pl=(w.worth||500)-(w.start||500);
+  document.getElementById("pt").innerHTML=esc(NAME[id]).toUpperCase()+" ACCOUNT<small>LAST 2 DAYS · PRETEND MONEY</small>";
+  document.getElementById("psum").innerHTML=
+    '<div>WORTH NOW<b class="mono">'+money(w.worth||500)+'</b></div>'+
+    '<div>PROFIT/LOSS<b class="mono" style="color:'+(pl>=0?"#22f08a":"#ff4766")+'">'+(pl>=0?"+":"−")+money(Math.abs(pl)).slice(1)+'</b></div>'+
+    '<div>BUYS<b>'+h.buys+'</b></div><div>WINS / RUGS<b><span style="color:#22f08a">'+h.wins+'</span> / <span style="color:#ff4766">'+h.rugs+'</span></b></div>';
+  var rows=(h.events||[]).map(function(e){var amt=e.type==="buy"?'<span style="color:#b9a6ff">−'+money(e.usd).slice(1)+'</span>':
+      e.type==="rugged"?'<span style="color:#ff4766">'+(e.usd>0?"+"+money(e.usd).slice(1)+" (kept)":"$0.00")+'</span>':'<span style="color:#22f08a">+'+money(e.usd).slice(1)+'</span>';
+    var what=e.type==="buy"?"Bought":e.type==="part"?"Part sold":e.type==="sold"?"Sold":"Rug pull";
+    return '<div class="pr"><div class="tm">'+when(e.t)+'</div><div class="ic">'+ICON[e.type]+'</div><div class="sy"><b>'+what+' $'+esc(e.symbol)+'</b>'+
+      (e.note?'<small>'+esc(e.note)+'</small>':'')+'</div><div class="am mono">'+amt+'</div></div>'}).join("");
+  document.getElementById("plist").innerHTML=rows||'<div class="pempty">No trades on '+esc(NAME[id])+' in the last 2 days.<br>Every coin checked failed the safety rules.</div>';
+  pv.classList.add("open")}
+function openChain(id){
+  if(LH.DEMO){var c=state&&state.chains.filter(function(c){return c.id===id})[0]||{},ev=(state.events||[]).filter(function(e){return e.chain===id}).map(function(e){
+      return{t:e.t,type:/^50%|^25%/.test(e.note||"")?"part":e.type,symbol:e.symbol,usd:e.usd,note:e.note}});
+    showChain(id,{wallet:c,buys:ev.filter(function(e){return e.type==="buy"}).length,wins:ev.filter(function(e){return e.type==="sold"}).length,
+      rugs:ev.filter(function(e){return e.type==="rugged"}).length,events:ev});return}
+  fetch("/show/api/chain?id="+encodeURIComponent(id)+"&hours=48",{cache:"no-store"}).then(function(r){return r.json()}).then(function(h){showChain(id,h)})
+    .catch(function(){showChain(id,{wallet:{},buys:0,wins:0,rugs:0,events:[]})})}
+setTimeout(function(){var h=document.getElementById("hint");if(h)h.style.display="none"},20000);
 function cardFlash(id){var c=document.getElementById("cd-"+id);if(c){c.classList.add("flash");setTimeout(function(){c.classList.remove("flash")},1400)}}
 function onEvent(e){var m=moons[e.chain+e.symbol],p=window["P_"+e.chain]||{x:CX,y:CY},x=m?m.x:p.x,y=m?m.y:p.y;cardFlash(e.chain);
   if(e.type==="sold"){var full=!/^50%|^25%/.test(e.note||"");

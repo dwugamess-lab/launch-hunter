@@ -1040,6 +1040,32 @@ def public_data(db):
     return d
 
 
+def chain_history(db, chain, hours=48):
+    """Every buy, part-sale, sale and rug on one chain in the last `hours`. Public-safe (names and amounts only)."""
+    since = now_ts() - hours * 3600
+    ev = []
+    for p in db.q("SELECT * FROM positions WHERE chain=? AND (opened_at>=? OR closed_at>=?)", (chain, since, since)):
+        if p["opened_at"] >= since:
+            ev.append({"t": p["opened_at"], "type": "buy", "symbol": p["symbol"], "usd": p["cost_usd"], "note": ""})
+        if p["closed_at"] and p["closed_at"] >= since:
+            ev.append({"t": p["closed_at"], "type": p["status"], "symbol": p["symbol"],
+                       "usd": p["proceeds_usd"] or 0, "note": p["note"] or "", "cost": p["cost_usd"]})
+    for f in db.q("SELECT * FROM fills WHERE chain=? AND t>=?", (chain, since)):
+        ev.append({"t": f["t"], "type": "part", "symbol": f["symbol"], "usd": f["usd"], "note": f["note"]})
+    ev.sort(key=lambda e: e["t"], reverse=True)
+    spent = sum(e["usd"] for e in ev if e["type"] == "buy")
+    back = sum(r["proceeds_usd"] or 0 for r in db.q(
+        "SELECT proceeds_usd FROM positions WHERE chain=? AND status!='open' AND closed_at>=?", (chain, since)))
+    back += sum(r["usd"] for r in db.q(
+        "SELECT f.usd FROM fills f JOIN positions p ON p.id=f.pos_id WHERE f.chain=? AND f.t>=? AND p.status='open'",
+        (chain, since)))
+    w = wallet(db, chain)
+    return {"chain": chain, "name": CHAIN_NAMES.get(chain, chain), "hours": hours, "wallet": w,
+            "buys": sum(1 for e in ev if e["type"] == "buy"), "wins": sum(1 for e in ev if e["type"] == "sold"),
+            "parts": sum(1 for e in ev if e["type"] == "part"), "rugs": sum(1 for e in ev if e["type"] == "rugged"),
+            "spent": round(spent, 2), "back": round(back, 2), "events": ev[:300]}
+
+
 def snapshot(db):
     """Save wallet values every 5 minutes for the chart."""
     last = fnum(db.get("last_snapshot"), 0)
@@ -1086,6 +1112,13 @@ def start_dashboard(db):
                 page = {"/show/a": "show.html", "/show/c": "arena.html"}.get(u.path, "galaxy.html")  # B is the main D2
                 with open(os.path.join(here, page), "rb") as f:
                     return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/show/api/chain":
+                q = parse_qs(u.query)
+                ch = q.get("id", [""])[0]
+                if ch not in CHAINS:
+                    return self._send(404, b"Unknown chain", "text/plain")
+                hours = max(1, min(168, int(fnum(q.get("hours", ["48"])[0], 48))))
+                return self._send(200, json.dumps(chain_history(db, ch, hours)).encode(), "application/json")
             if u.path == "/show/api":
                 return self._send(200, json.dumps(public_data(db)).encode(), "application/json")
             if parse_qs(u.query).get("key", [""])[0] != key:
