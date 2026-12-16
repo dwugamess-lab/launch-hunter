@@ -195,6 +195,10 @@ class DB:
                 self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
             except sqlite3.OperationalError:
                 pass  # column already there
+        try:
+            self.conn.execute("ALTER TABLE seen ADD COLUMN name TEXT")
+        except sqlite3.OperationalError:
+            pass
         self.conn.commit()
 
     def q(self, sql, args=()):
@@ -1028,12 +1032,12 @@ def reason_group(reason):
 def public_data(db):
     """Shareable data for D2: totals and coin names only. Nothing private."""
     d = dashboard_data(db)
-    seen = db.q("SELECT chain, symbol, decision, reason, first_seen FROM seen ORDER BY first_seen DESC LIMIT 40")
+    seen = db.q("SELECT chain, symbol, name, decision, reason, first_seen FROM seen ORDER BY first_seen DESC LIMIT 40")
     groups = {}
     for r in db.q("SELECT reason, COUNT(*) n FROM seen GROUP BY reason"):
         g = reason_group(r["reason"])
         groups[g] = groups.get(g, 0) + r["n"]
-    d["scans"] = [{"chain": r["chain"], "symbol": r["symbol"], "ok": r["decision"] == "bought",
+    d["scans"] = [{"chain": r["chain"], "symbol": r["symbol"], "name": r["name"] or "", "ok": r["decision"] == "bought",
                    "why": reason_group(r["reason"]), "t": r["first_seen"]} for r in seen]
     d["agents"] = groups
     d["simulated"] = True
@@ -1151,6 +1155,7 @@ def scan_once(db, trader, notify):
             if pair is None:
                 continue  # no pool yet - look again next minute
             sym = (pair.get("baseToken") or {}).get("symbol") or "?"
+            pname = ((pair.get("baseToken") or {}).get("name") or "")[:40]
             reason, sell_tax = safety_check(chain, t, pair)
             if reason is None and trader.open_count(chain) >= MAX_OPEN_PER_CHAIN:
                 reason = "limit: too many coins held"
@@ -1160,9 +1165,9 @@ def scan_once(db, trader, notify):
                 reason = "limit: too many buys this hour"
             if reason and reason.startswith("limit"):
                 continue  # don't mark as seen; may buy later if still fresh
-            db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason)"
-                 " VALUES(?,?,?,?,?,?)", (chain, t, sym, now_ts(),
-                                         "rejected" if reason else "bought", reason or ""))
+            db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason, name)"
+                 " VALUES(?,?,?,?,?,?,?)", (chain, t, sym, now_ts(),
+                                         "rejected" if reason else "bought", reason or "", pname))
             if reason:
                 log.info("skip %s %s: %s", chain, sym, reason)
             else:

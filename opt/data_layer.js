@@ -7,7 +7,7 @@ var LH=(function(){
   var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
       WHY=["pool","pool","pool","fresh","sell","sell","whale","mint","tax","contract"];
   function pick(a){return a[Math.floor(Math.random()*a.length)]}
-  function scan(t){var ok=Math.random()<.1;return{chain:pick(["solana","solana","solana","bsc","bsc","base","polygon","ton"]),symbol:pick(SY)+Math.floor(Math.random()*90),ok:ok,why:ok?"passed":pick(WHY),t:t}}
+  function scan(t){var ok=Math.random()<.1;return{chain:pick(["solana","solana","solana","bsc","bsc","base","polygon","ton"]),symbol:pick(SY)+Math.floor(Math.random()*90),name:pick(["Moon Cat","Doge Rocket","Pepe King","Turbo Frog","Space Shiba","Lucky Panda","Golden Ape","Pixel Pug"]),ok:ok,why:ok?"passed":pick(WHY),t:t}}
   function init(){var now=Date.now()/1000;demo={t0:now-30*3600,pos:[],scans:[],agents:{pool:1840,fresh:420,sell:390,mint:150,whale:210,tax:60,contract:95,passed:0},checked:{solana:2400,bsc:900,base:560,polygon:150,ton:210}};
     var t=demo.t0;for(var i=0;i<52;i++){t+=Math.random()*3600+500;var c=["solana","solana","solana","bsc","bsc","base","base","polygon","ton"][i%9],r=Math.random(),
       st=r<.55?"rugged":r<.74?"sold":"open",x=st==="sold"?3+Math.random()*2:.3+Math.random()*2;
