@@ -100,13 +100,13 @@
       <div>
         <h1>Launch Hunter <span>Live Desk</span></h1>
         <div class="meta"><span class="sim">SIMULATED · PRETEND MONEY</span><span class="livedot" id="dot"></span>
-          <span id="status">connecting…</span><span>· Solana · Base · TON</span></div>
+          <span id="status">connecting…</span><span>· Solana · BNB · Base · Polygon · TON</span></div>
       </div>
     </div>
     <div class="bal">
-      <div class="lbl">PRETEND BALANCE</div>
+      <div class="lbl">PRETEND BALANCE · 5 ACCOUNTS</div>
       <div class="num mono" id="bal">$0.00</div>
-      <div class="sub"><span id="balpct">–</span> from <b id="balstart">$1,500</b> · <span id="trades">0 trades</span></div>
+      <div class="sub"><span id="balpct">–</span> from <b id="balstart">$2,500</b> · <span id="trades">0 trades</span></div>
     </div>
   </div>
 
@@ -124,7 +124,7 @@
     </div>
 
     <div class="panel wheelBox">
-      <div class="ph" style="position:relative;z-index:2"><span>Hunter wheel · 8 safety agents · 3 chains</span><span id="holdN"></span></div>
+      <div class="ph" style="position:relative;z-index:2"><span>Hunter wheel · 8 safety agents · 5 chains</span><span id="holdN"></span></div>
       <canvas id="wheel"></canvas>
     </div>
 
@@ -155,14 +155,14 @@
 <script>
 (function(){
 "use strict";
-var COL={solana:"#ffd23f",base:"#3ee07a",ton:"#ff6fb5"};
-var NAME={solana:"Solana",base:"Base",ton:"TON"};
+var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
+var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON"};
 var AGENTS=[
   {id:"pool",icon:"🏦",name:"Pool size"},{id:"fresh",icon:"⏱",name:"Freshness"},
   {id:"sell",icon:"💧",name:"Sell test"},{id:"mint",icon:"🖨",name:"Mint lock"},
   {id:"whale",icon:"🐋",name:"Whale watch"},{id:"tax",icon:"💸",name:"Tax check"},
   {id:"contract",icon:"🔍",name:"Code scan"},{id:"passed",icon:"✅",name:"Approved"}];
-var RINGS=["solana","base","ton"];
+var RINGS=["solana","bsc","base","polygon","ton"];
 var qs=new URLSearchParams(location.search);
 var DEMO=location.protocol==="file:"||qs.has("demo");
 var $=function(id){return document.getElementById(id)};
@@ -187,7 +187,7 @@ var particles=[],flyers=[],floaters=[],shock=[],spin=0,agentPulse={},coreFlash=0
 function resize(){DPR=Math.min(2,window.devicePixelRatio||1);W=cv.clientWidth;H=cv.clientHeight;
   cv.width=W*DPR;cv.height=H*DPR;g.setTransform(DPR,0,0,DPR,0,0);CX=W/2;CY=H/2+12;R=Math.min(W,H-30)/2-28}
 window.addEventListener("resize",function(){resize();drawChart()});
-function ringR(i){return R*(0.44+i*0.13)}
+function ringR(i){return R*(0.36+i*0.105)}
 function agentPos(i){var a=spin*0.25+i/AGENTS.length*Math.PI*2-Math.PI/2;return{x:CX+Math.cos(a)*R*0.98,y:CY+Math.sin(a)*R*0.98,a:a}}
 function glowCircle(x,y,r,col,blur,fill){g.save();g.shadowColor=col;g.shadowBlur=blur;g.beginPath();g.arc(x,y,r,0,Math.PI*2);
   if(fill){g.fillStyle=fill;g.fill()}g.strokeStyle=col;g.lineWidth=2;g.stroke();g.restore()}
@@ -398,17 +398,17 @@ function poll(){
 var demo=null;
 function demoInit(){var now=Date.now()/1000,syms=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
   whys=["pool","pool","pool","fresh","sell","sell","whale","mint","tax","contract"];
-  demo={t0:now-36*3600,pos:[],scans:[],agents:{pool:1840,fresh:420,sell:390,mint:150,whale:210,tax:60,contract:95,passed:0},syms:syms,whys:whys,checked:{solana:2400,base:560,ton:210}};
-  var t=demo.t0;for(var i=0;i<46;i++){t+=Math.random()*4200+600;var c=["solana","solana","solana","base","base","ton"][i%6],r=Math.random(),
+  demo={t0:now-36*3600,pos:[],scans:[],agents:{pool:1840,fresh:420,sell:390,mint:150,whale:210,tax:60,contract:95,passed:0},syms:syms,whys:whys,checked:{solana:2400,bsc:640,base:560,polygon:150,ton:210}};
+  var t=demo.t0;for(var i=0;i<46;i++){t+=Math.random()*4200+600;var c=["solana","solana","solana","bsc","bsc","base","base","polygon","ton"][i%9],r=Math.random(),
     st=r<.55?"rugged":r<.73?"sold":"open",x=st==="sold"?3+Math.random()*2:.3+Math.random()*2;
     demo.pos.push({chain:c,symbol:syms[i%syms.length]+(i>15?i:""),t:t,status:st,x:x,peak:Math.max(1,x),closed:st==="open"?null:Math.min(now-30,t+Math.random()*9000+400)})}
   demo.pos=demo.pos.filter(function(p){return p.t<now});
   for(i=0;i<20;i++)demo.scans.push(demoScan(now-i*40));
 }
-function demoScan(t){var ok=Math.random()<.08;return{chain:["solana","solana","solana","base","ton"][Math.floor(Math.random()*5)],
+function demoScan(t){var ok=Math.random()<.08;return{chain:["solana","solana","solana","bsc","bsc","base","polygon","ton"][Math.floor(Math.random()*8)],
   symbol:demo.syms[Math.floor(Math.random()*demo.syms.length)]+Math.floor(Math.random()*90),ok:ok,why:ok?"passed":demo.whys[Math.floor(Math.random()*demo.whys.length)],t:t}}
 function demoData(){var now=Date.now()/1000,ws=[],hist={},ev=[];
-  ["solana","base","ton"].forEach(function(c){var mine=demo.pos.filter(function(p){return p.chain===c}),flows=[];var spent=0,back=0,hold=0,s=0,r=0,o=0;
+  ["solana","bsc","base","polygon","ton"].forEach(function(c){var mine=demo.pos.filter(function(p){return p.chain===c}),flows=[];var spent=0,back=0,hold=0,s=0,r=0,o=0;
     mine.forEach(function(p){spent+=5;flows.push([p.t,-5]);if(p.status==="sold"){var v=5*p.x*.96-.05;back+=v;s++;flows.push([p.closed,v])}
       else if(p.status==="rugged")r++;else{o++;hold+=5*p.x*.96}});
     flows.sort(function(a,b){return a[0]-b[0]});var cash=500,h=[[demo.t0,500,500]];
@@ -419,7 +419,7 @@ function demoData(){var now=Date.now()/1000,ws=[],hist={},ev=[];
   ev.sort(function(a,b){return b.t-a.t});
   var tw=ws.reduce(function(a,w){return a+w.worth},0),tc=ws.reduce(function(a,w){return a+w.cash},0);
   demo.agents.passed=demo.pos.length;
-  return{now:now,started:demo.t0,chains:ws,total:{start:1500,cash:tc,worth:tw},events:ev.slice(0,120),history:hist,take_profit_x:3,
+  return{now:now,started:demo.t0,chains:ws,total:{start:2500,cash:tc,worth:tw},events:ev.slice(0,120),history:hist,take_profit_x:3,
     holding:demo.pos.filter(function(p){return p.status==="open"}).map(function(p){return{chain:p.chain,symbol:p.symbol,x:p.x,peak:p.peak,since:p.t}}),
     scans:demo.scans.slice(0,40),agents:demo.agents,simulated:true}}
 function demoTick(){

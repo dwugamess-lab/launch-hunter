@@ -34,7 +34,7 @@
   .sub b{color:var(--text);font-variant-numeric:tabular-nums;font-weight:600}
   .pl.pos{color:var(--green)} .pl.neg{color:var(--red)}
 
-  .chains{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+  .chains{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:12px}
   @media(max-width:640px){.chains{grid-template-columns:1fr}}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;
     position:relative;overflow:hidden;transition:transform .25s}
@@ -107,7 +107,7 @@
   </header>
 
   <section class="hero">
-    <div class="lbl">All 3 accounts combined</div>
+    <div class="lbl">All accounts combined</div>
     <div class="big" id="totalCash">$0.00</div>
     <div class="sub">
       <span>cash left · started with <b id="totalStart">$0</b></span>
@@ -131,7 +131,7 @@
   </section>
 
   <section class="panel">
-    <h2>Every buy &amp; sell <span class="tabs" id="ftabs"><button data-f="all" class="on">All</button><button data-f="solana">Solana</button><button data-f="base">Base</button><button data-f="ton">TON</button></span></h2>
+    <h2>Every buy &amp; sell <span class="tabs" id="ftabs"><button data-f="all" class="on">All</button><button data-f="solana">Solana</button><button data-f="bsc">BNB</button><button data-f="base">Base</button><button data-f="polygon">Polygon</button><button data-f="ton">TON</button></span></h2>
     <ul class="feed" id="feed"></ul>
   </section>
 
@@ -149,7 +149,7 @@
 <script>
 (function(){
   "use strict";
-  var COLORS={solana:"#ffd23f",base:"#3ee07a",ton:"#ff6fb5"};
+  var COLORS={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
   var ICON={buy:"🟡",sold:"✅",rugged:"❌"};
   var VERB={buy:"Bought",sold:"Sold at 3×+",rugged:"Rug pull – lost"};
   var key=new URLSearchParams(location.search).get("key")||"";
@@ -302,11 +302,11 @@
   // ---------- demo mode (sample data so you can see how it looks) ----------
   var demo=null;
   function demoInit(){
-    var now=Date.now()/1000,chains=["solana","base","ton"],nm={solana:"Solana",base:"Base",ton:"TON"};
-    demo={t0:now-5*86400,pos:[],seen:{solana:310,base:120,ton:64},rej:{solana:287,base:111,ton:60}};
+    var now=Date.now()/1000,chains=["solana","bsc","base","polygon","ton"],nm={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON"};
+    demo={t0:now-5*86400,pos:[],seen:{solana:310,bsc:180,base:120,polygon:40,ton:64},rej:{solana:287,bsc:168,base:111,polygon:37,ton:60}};
     var syms=["WIFHAT","MOONCAT","PEPU","DOGG","BLOB","ZAPP","FROGY","NOVA","KITE","BONKY","GIGA","SNEK","TURBO","HAMI","PUFF"];
     var t=demo.t0;
-    for(var i=0;i<34;i++){t+=Math.random()*12000+1500;var c=chains[i%7<4?0:i%7<6?1:2];
+    for(var i=0;i<34;i++){t+=Math.random()*12000+1500;var c=chains[[0,0,0,1,1,2,2,3,4][i%9]];
       var r=Math.random(),st=r<.62?"rugged":r<.75?"sold":"open";
       var p={chain:c,symbol:syms[i%syms.length]+(i>14?i:""),t:t,status:st,x:st==="sold"?3+Math.random()*1.5:Math.random()*2.2+.1,
         peak:0,closed:st==="open"?null:t+Math.random()*20000+600};p.peak=Math.max(p.x,1+Math.random()*1.5);
@@ -332,7 +332,7 @@
         note:p.status==="sold"?p.x.toFixed(1)+"x":"pool emptied"})});
     ev.sort(function(a,b){return b.t-a.t});
     var tc=ws.reduce(function(a,w){return a+w.cash},0),tw=ws.reduce(function(a,w){return a+w.worth},0);
-    return {now:now,started:demo.t0,chains:ws,buy_usd:5,take_profit_x:3,total:{start:1500,cash:+tc.toFixed(2),worth:+tw.toFixed(2)},
+    return {now:now,started:demo.t0,chains:ws,buy_usd:5,take_profit_x:3,total:{start:2500,cash:+tc.toFixed(2),worth:+tw.toFixed(2)},
       events:ev.slice(0,120),history:hist,
       holding:demo.pos.filter(function(p){return p.status==="open"}).map(function(p){return{chain:p.chain,symbol:p.symbol,x:p.x,peak:p.peak,since:p.t}})};
   }
@@ -341,7 +341,7 @@
     else{ // something new happens each tick
       var now=Date.now()/1000,open=demo.pos.filter(function(p){return p.status==="open"}),r=Math.random();
       open.forEach(function(p){p.x=Math.max(.05,p.x*(0.85+Math.random()*.4));p.peak=Math.max(p.peak,p.x)});
-      if(r<.45||!open.length){var c=demo.chains[Math.floor(Math.random()*3)];demo.seen[c]+=Math.ceil(Math.random()*6);
+      if(r<.45||!open.length){var c=demo.chains[Math.floor(Math.random()*5)];demo.seen[c]+=Math.ceil(Math.random()*6);
         demo.pos.push({chain:c,symbol:["ROCKO","LUMI","YETI","MOCHI","ZEST","PIXL"][Math.floor(Math.random()*6)],t:now,status:"open",x:1,peak:1,closed:null})}
       else{var p=open[Math.floor(Math.random()*open.length)];
         if(r<.62){p.status="sold";p.x=3+Math.random();p.closed=now}else{p.status="rugged";p.closed=now}}

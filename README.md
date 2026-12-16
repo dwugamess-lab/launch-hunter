@@ -1,6 +1,6 @@
 # Launch Hunter (PRETEND money)
 
-Watches brand-new coins on Solana, Base and TON, runs safety checks, makes $5 pretend buys,
+Watches brand-new coins on Solana, BNB Chain, Base, Polygon and TON, runs safety checks, makes $5 pretend buys,
 sells at 3x, and reports to Telegram split by chain. Each chain has its own $500 pretend wallet.
 No wallet, no private key, no real money.
 

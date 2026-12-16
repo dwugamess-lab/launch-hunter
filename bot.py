@@ -62,7 +62,7 @@ def env(name, default, cast=str):
 
 TELEGRAM_TOKEN = env("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
-CHAINS = [c.strip() for c in env("CHAINS", "solana,base,ton").split(",") if c.strip()]
+CHAINS = [c.strip() for c in env("CHAINS", "solana,bsc,base,polygon,ton").split(",") if c.strip()]
 BUY_USD = env("BUY_USD", 5.0, float)
 TAKE_PROFIT_X = env("TAKE_PROFIT_X", 3.0, float)
 MIN_LIQUIDITY_USD = env("MIN_LIQUIDITY_USD", 5000.0, float)
@@ -89,17 +89,20 @@ DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__))
 FEE_USD = {
     "solana": env("FEE_USD_SOLANA", 0.02, float),
     "base": env("FEE_USD_BASE", 0.05, float),
+    "bsc": env("FEE_USD_BSC", 0.05, float),
+    "polygon": env("FEE_USD_POLYGON", 0.03, float),
     "ton": env("FEE_USD_TON", 0.25, float),
 }
-CHAIN_NAMES = {"solana": "Solana", "base": "Base", "ton": "TON"}
-GOPLUS_CHAIN_ID = {"base": "8453"}
+CHAIN_NAMES = {"solana": "Solana", "bsc": "BNB", "base": "Base", "polygon": "Polygon", "ton": "TON"}
+GOPLUS_CHAIN_ID = {"base": "8453", "bsc": "56", "polygon": "137"}
+EVM_CHAINS = set(GOPLUS_CHAIN_ID)
 
 DEX = "https://api.dexscreener.com"
 RUGCHECK = "https://api.rugcheck.xyz"
 GOPLUS = "https://api.gopluslabs.io"
 TONAPI = "https://tonapi.io"
 GECKO = "https://api.geckoterminal.com/api/v2"
-GECKO_NET = {"solana": "solana", "base": "base", "ton": "ton"}
+GECKO_NET = {"solana": "solana", "base": "base", "bsc": "bsc", "polygon": "polygon_pos", "ton": "ton"}
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("launchbot")
@@ -152,7 +155,7 @@ def fnum(x, default=0.0):
 def same_addr(chain, a, b):
     if not a or not b:
         return False
-    return a.lower() == b.lower() if chain == "base" else a == b
+    return a.lower() == b.lower() if chain in EVM_CHAINS else a == b
 
 
 # --------------------------------------------------------------- database --
@@ -201,14 +204,14 @@ class DB:
 # -------------------------------------------------------------- discovery --
 
 class _LowerSet(set):
-    """Base addresses ignore capital letters, so store them all lowercase."""
+    """EVM addresses (Base, BNB, Polygon) ignore capital letters, so store them lowercase."""
     def add(self, x):
         super().add(x.lower())
 
 
 def discover(chains):
     """Return {chain: set(token addresses)} of recently listed coins."""
-    found = {c: _LowerSet() if c == "base" else set() for c in chains}
+    found = {c: _LowerSet() if c in EVM_CHAINS else set() for c in chains}
     for path in ("/token-profiles/latest/v1", "/token-boosts/latest/v1"):
         data = get_json(DEX + path) or []
         if isinstance(data, dict):
@@ -624,13 +627,13 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
                 total[k] += s[k]
     if total:
         total["best"] = None
-        parts.append(fmt_block("\n🧮 ALL 3 TOGETHER", total))
+        parts.append(fmt_block(f"\n🧮 ALL {len(CHAINS)} TOGETHER", total))
     alt = [(CHAIN_NAMES.get(c, c), what_if_half_at_2x(db, c, since)) for c in CHAINS]
     parts.append("\n🔀 What-if: sell HALF at 2x, rest at 3x (same coins):")
     for name, v in alt:
         parts.append(f"{name}: {'+' if v >= 0 else '-'}${abs(v):.2f}")
     tot = sum(v for _, v in alt)
-    parts.append(f"All 3: {'+' if tot >= 0 else '-'}${abs(tot):.2f}  (compare with the 3x-only profit above)")
+    parts.append(f"All {len(CHAINS)}: {'+' if tot >= 0 else '-'}${abs(tot):.2f}  (compare with the 3x-only profit above)")
     ws = [wallet(db, c) for c in CHAINS]
     parts.append("\n💰 Pretend wallets now (cash left / total worth):")
     for w in ws:

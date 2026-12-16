@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Launch Hunter · Galaxy (simulated)</title>
+<style>
+  html,body{margin:0;height:100%;background:#02030a;color:#eef2ff;overflow:hidden;font-family:Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  canvas{position:fixed;inset:0;width:100%;height:100%}
+  .hud{position:fixed;pointer-events:none;z-index:2}
+  .tl{top:14px;left:16px} .tr{top:12px;right:16px;text-align:right}
+  .title{font-size:20px;font-weight:800;letter-spacing:.3px} .title span{background:linear-gradient(90deg,#a06bff,#ff6fb5,#ffd23f);-webkit-background-clip:text;color:transparent}
+  .sim{display:inline-block;margin-top:6px;background:#ffcc00;color:#111;font-weight:900;font-size:10px;letter-spacing:1.2px;padding:3px 8px;border-radius:6px}
+  .st{font-size:11px;color:#8a93b8;margin-left:8px}
+  .lbl{font-size:10px;letter-spacing:2.5px;color:#8a93b8}
+  .big{font-size:46px;font-weight:900;font-variant-numeric:tabular-nums;font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+    background:linear-gradient(180deg,#fff,#9ff5c9);-webkit-background-clip:text;color:transparent;filter:drop-shadow(0 0 18px rgba(34,240,138,.5))}
+  .big.neg{background:linear-gradient(180deg,#fff,#ff9bb0);-webkit-background-clip:text;filter:drop-shadow(0 0 18px rgba(255,71,102,.5))}
+  .pct{font-size:12px;font-weight:700}
+  .board{top:96px;right:16px;width:230px}
+  .row{display:flex;align-items:center;gap:8px;margin:6px 0;padding:7px 9px;border-radius:10px;background:rgba(10,14,30,.55);
+    border:1px solid rgba(255,255,255,.07);backdrop-filter:blur(6px);transition:transform .8s cubic-bezier(.2,.8,.2,1)}
+  .row .rk{font-weight:900;width:16px;color:#8a93b8;font-size:12px}
+  .row .dot{width:10px;height:10px;border-radius:50%;box-shadow:0 0 12px currentColor}
+  .row .nm{flex:1;font-size:12px;font-weight:700}
+  .row .v{font-family:"JetBrains Mono",monospace;font-size:12px;text-align:right} .row .p{font-size:10px;font-weight:700}
+  .stats{bottom:54px;left:16px;display:flex;gap:18px}
+  .stats div{font-size:9px;letter-spacing:1.6px;color:#8a93b8} .stats b{display:block;font-size:20px;color:#fff;letter-spacing:0;font-family:"JetBrains Mono",monospace}
+  .ticker{position:fixed;left:0;right:0;bottom:0;height:38px;z-index:2;background:rgba(5,7,16,.8);border-top:1px solid rgba(160,107,255,.3);overflow:hidden;white-space:nowrap}
+  .ticker .in{display:inline-block;padding-left:100%;animation:mq 60s linear infinite;line-height:38px;font-size:13px}
+  @keyframes mq{to{transform:translateX(-100%)}}
+  .tk{margin-right:34px} .tk b{font-weight:800}
+  .banner{position:fixed;left:50%;top:44%;transform:translate(-50%,-50%) scale(.6);z-index:3;font-size:64px;font-weight:900;letter-spacing:4px;opacity:0;
+    pointer-events:none;text-align:center;white-space:nowrap}
+  .banner small{display:block;font-size:16px;letter-spacing:2px;font-weight:700}
+  .banner.go{animation:ban 1.8s cubic-bezier(.2,.9,.2,1)}
+  @keyframes ban{0%{opacity:0;transform:translate(-50%,-50%) scale(.4)}15%{opacity:1;transform:translate(-50%,-50%) scale(1.12)}30%{transform:translate(-50%,-50%) scale(1)}80%{opacity:1}100%{opacity:0;transform:translate(-50%,-60%) scale(1)}}
+  .foot{position:fixed;bottom:42px;right:16px;font-size:10px;color:#6b7399;z-index:2}
+  @media(max-width:760px){.big{font-size:32px}.board{top:auto;bottom:100px;right:8px;width:170px}.row{padding:4px 7px;margin:4px 0}
+    .stats{bottom:46px;gap:10px}.stats b{font-size:15px}.banner{font-size:40px}.foot{display:none}}
+</style></head>
+<body>
+<canvas id="c"></canvas>
+<div class="hud tl"><div class="title">Launch Hunter <span>Galaxy</span></div>
+  <div><span class="sim">SIMULATED · PRETEND MONEY</span><span class="st" id="st">connecting…</span></div></div>
+<div class="hud tr"><div class="lbl">PRETEND BALANCE · 5 ACCOUNTS</div><div class="big" id="bal">$0.00</div><div class="pct" id="pct"></div></div>
+<div class="hud board" id="board"></div>
+<div class="hud stats"><div>SCANNED<b id="s1">0</b></div><div>PASSED<b id="s2">0</b></div><div>3× WINS<b id="s3" style="color:#22f08a">0</b></div><div>RUGS<b id="s4" style="color:#ff4766">0</b></div></div>
+<div class="banner" id="ban"></div>
+<div class="foot">Pretend money only · not financial advice</div>
+<div class="ticker"><div class="in" id="tick">Scanning new coins…</div></div>
+<script>
+/* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
+var LH=(function(){
+  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
+  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON"};
+  var IDS=["solana","bsc","base","polygon","ton"];
+  var DEMO=location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
+  var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
+      WHY=["pool","pool","pool","fresh","sell","sell","whale","mint","tax","contract"];
+  function pick(a){return a[Math.floor(Math.random()*a.length)]}
+  function scan(t){var ok=Math.random()<.1;return{chain:pick(["solana","solana","solana","bsc","bsc","base","polygon","ton"]),symbol:pick(SY)+Math.floor(Math.random()*90),ok:ok,why:ok?"passed":pick(WHY),t:t}}
+  function init(){var now=Date.now()/1000;demo={t0:now-30*3600,pos:[],scans:[],agents:{pool:1840,fresh:420,sell:390,mint:150,whale:210,tax:60,contract:95,passed:0},checked:{solana:2400,bsc:900,base:560,polygon:150,ton:210}};
+    var t=demo.t0;for(var i=0;i<52;i++){t+=Math.random()*3600+500;var c=["solana","solana","solana","bsc","bsc","base","base","polygon","ton"][i%9],r=Math.random(),
+      st=r<.55?"rugged":r<.74?"sold":"open",x=st==="sold"?3+Math.random()*2:.3+Math.random()*2;
+      if(t<now)demo.pos.push({chain:c,symbol:SY[i%SY.length]+(i>15?i:""),t:t,status:st,x:x,peak:Math.max(1,x),closed:st==="open"?null:Math.min(now-30,t+Math.random()*9000+400)})}
+    for(i=0;i<20;i++)demo.scans.push(scan(now-i*30))}
+  function build(){var now=Date.now()/1000,ws=[],hist={},ev=[];
+    IDS.forEach(function(c){var mine=demo.pos.filter(function(p){return p.chain===c}),fl=[],spent=0,back=0,hold=0,s=0,r=0,o=0;
+      mine.forEach(function(p){spent+=5;fl.push([p.t,-5]);if(p.status==="sold"){var v=5*p.x*.96-.05;back+=v;s++;fl.push([p.closed,v])}else if(p.status==="rugged")r++;else{o++;hold+=5*p.x*.96}});
+      fl.sort(function(a,b){return a[0]-b[0]});var cash=500,h=[[demo.t0,500,500]];fl.forEach(function(f){cash+=f[1];h.push([f[0],cash,cash])});h.push([now,cash,cash+hold]);hist[c]=h;
+      ws.push({id:c,name:NAME[c],start:500,cash:500-spent+back,holding:hold,worth:500-spent+back+hold,bought:mine.length,sold:s,rugged:r,open:o,checked:demo.checked[c],rejected:0})});
+    demo.pos.forEach(function(p){ev.push({t:p.t,chain:p.chain,type:"buy",symbol:p.symbol,usd:5,note:""});
+      if(p.closed)ev.push({t:p.closed,chain:p.chain,type:p.status,symbol:p.symbol,usd:p.status==="sold"?5*p.x*.96-.05:0,note:p.status==="sold"?p.x.toFixed(1)+"x":"pool emptied"})});
+    ev.sort(function(a,b){return b.t-a.t});demo.agents.passed=demo.pos.length;
+    var tw=ws.reduce(function(a,w){return a+w.worth},0),tc=ws.reduce(function(a,w){return a+w.cash},0);
+    return{now:now,started:demo.t0,chains:ws,total:{start:2500,cash:tc,worth:tw},events:ev.slice(0,120),history:hist,take_profit_x:3,
+      holding:demo.pos.filter(function(p){return p.status==="open"}).map(function(p){return{chain:p.chain,symbol:p.symbol,x:p.x,peak:p.peak,since:p.t}}),
+      scans:demo.scans.slice(0,40),agents:demo.agents,simulated:true}}
+  function tick(){if(!demo)init();else{var now=Date.now()/1000;
+      for(var i=0;i<3;i++){var s=scan(now-i);demo.scans.unshift(s);demo.checked[s.chain]++;if(!s.ok)demo.agents[s.why]++;
+        if(s.ok)demo.pos.push({chain:s.chain,symbol:s.symbol,t:now,status:"open",x:1,peak:1,closed:null})}
+      demo.pos.forEach(function(p){if(p.status==="open"){p.x=Math.max(.05,p.x*(.86+Math.random()*.36));p.peak=Math.max(p.peak,p.x)}});
+      var open=demo.pos.filter(function(p){return p.status==="open"&&now-p.t>6});
+      if(open.length&&Math.random()<.6){var p=pick(open);if(Math.random()<.5){p.status="sold";p.x=3+Math.random()*1.8}else p.status="rugged";p.closed=now}}
+    return build()}
+  function start(cb,status){
+    function poll(){if(DEMO){cb(tick());status&&status(true,"DEMO · sample data");return}
+      fetch("/show/api",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){cb(d);status&&status(true,"LIVE")})
+        .catch(function(){status&&status(false,"reconnecting…")})}
+    poll();setInterval(poll,DEMO?4500:8000)}
+  function money(v){var s=Math.abs(v).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,",");return (v<0?"-$":"$")+s}
+  return{COL:COL,NAME:NAME,IDS:IDS,start:start,money:money,DEMO:DEMO};
+})();
+
+(function(){
+"use strict";
+var COL=LH.COL,NAME=LH.NAME,IDS=LH.IDS,money=LH.money;
+var cv=document.getElementById("c"),g=cv.getContext("2d"),W,H,DPR,CX,CY,S;
+function rs(){DPR=Math.min(2,devicePixelRatio||1);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;g.setTransform(DPR,0,0,DPR,0,0);
+  CX=W*(W>760?.44:.5);CY=H*(W>760?.53:.42);S=Math.min(W*(W>760?.75:1),H*(W>760?1:.72))/2}
+addEventListener("resize",rs);rs();
+var stars=[];for(var i=0;i<420;i++)stars.push({x:Math.random(),y:Math.random(),z:Math.random(),tw:Math.random()*6});
+var state=null,seenS={},seenE={},first=true,shown={},zoom=1,zoomV=0,flash=0,flashC="#fff";
+var comets=[],parts=[],rings=[],texts=[],moons={};
+function planetPos(i,t){var r=S*(.30+i*.14),sp=.00011/(1+i*.55),a=t*sp+i*1.7;return{x:CX+Math.cos(a)*r,y:CY+Math.sin(a)*r*.62,r:r,a:a}}
+function worthOf(id){if(!state)return 500;var c=state.chains.filter(function(c){return c.id===id})[0];return c?c.worth:500}
+function pSize(id){return Math.max(9,Math.min(30,14*Math.sqrt(worthOf(id)/500)))}
+function boom(x,y,col,n,sp){for(var i=0;i<n;i++){var a=Math.random()*6.283,s=(.3+Math.random())*sp;parts.push({x:x,y:y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,l:1,c:col,r:1+Math.random()*2.6})}}
+function txt(x,y,s,c,sz){texts.push({x:x,y:y,s:s,c:c,l:1,sz:sz||18})}
+function banner(s,sub,c){var b=document.getElementById("ban");b.innerHTML=s+"<small>"+sub+"</small>";b.style.color=c;b.style.textShadow="0 0 30px "+c+",0 0 60px "+c;b.classList.remove("go");void b.offsetWidth;b.classList.add("go")}
+function roll(el,k,to,f){var fr=shown[k];if(fr===undefined)fr=first?0:to;shown[k]=to;var t0=performance.now(),d=first?2200:1200;cancelAnimationFrame(el._r);
+  (function s(n){var q=Math.min(1,(n-t0)/d);q=1-Math.pow(1-q,4);var v=fr+(to-fr)*q;el.textContent=f?f(v):Math.round(v).toLocaleString();if(q<1)el._r=requestAnimationFrame(s)})(t0)}
+function moonList(id){return (state&&state.holding||[]).filter(function(h){return h.chain===id})}
+
+function frame(t){requestAnimationFrame(frame);
+  zoomV+=(1-zoom)*.08;zoomV*=.85;zoom+=zoomV;
+  g.setTransform(DPR,0,0,DPR,0,0);g.fillStyle="#02030a";g.fillRect(0,0,W,H);
+  // nebula
+  var n1=g.createRadialGradient(W*.2,H*.3,0,W*.2,H*.3,W*.5);n1.addColorStop(0,"rgba(160,107,255,.10)");n1.addColorStop(1,"rgba(0,0,0,0)");g.fillStyle=n1;g.fillRect(0,0,W,H);
+  var n2=g.createRadialGradient(W*.8,H*.8,0,W*.8,H*.8,W*.5);n2.addColorStop(0,"rgba(255,111,181,.07)");n2.addColorStop(1,"rgba(0,0,0,0)");g.fillStyle=n2;g.fillRect(0,0,W,H);
+  // stars parallax
+  stars.forEach(function(s){var px=((s.x*W+t*.004*(s.z+.2))%W),py=s.y*H,a=.3+.7*Math.abs(Math.sin(t/900+s.tw));g.globalAlpha=a*(.3+s.z*.7);g.fillStyle="#fff";g.fillRect(px,py,s.z*1.8+.4,s.z*1.8+.4)});g.globalAlpha=1;
+  g.translate(CX,CY);g.scale(zoom,zoom);g.translate(-CX,-CY);
+  // orbits
+  IDS.forEach(function(id,i){var r=S*(.30+i*.14);g.beginPath();g.ellipse(CX,CY,r,r*.62,0,0,6.283);g.strokeStyle=COL[id]+"30";g.lineWidth=1;g.stroke()});
+  // sun = total balance
+  var pl=state?state.total.worth-state.total.start:0,sc=pl>=0?"34,240,138":"255,71,102",sr=S*.13*(1+Math.sin(t/600)*.03+flash*.3);
+  for(var k=4;k>0;k--){g.beginPath();g.arc(CX,CY,sr*(1+k*.5),0,6.283);g.fillStyle="rgba("+sc+","+(.04*k/4)+")";g.fill()}
+  var sg=g.createRadialGradient(CX,CY,0,CX,CY,sr);sg.addColorStop(0,"#fff");sg.addColorStop(.35,"rgba("+sc+",1)");sg.addColorStop(1,"rgba("+sc+",.15)");
+  g.beginPath();g.arc(CX,CY,sr,0,6.283);g.fillStyle=sg;g.shadowColor="rgba("+sc+",1)";g.shadowBlur=60;g.fill();g.shadowBlur=0;
+  // corona rays
+  g.save();g.translate(CX,CY);g.rotate(t/4000);for(k=0;k<16;k++){g.rotate(6.283/16);g.beginPath();g.moveTo(sr*.9,0);g.lineTo(sr*(1.5+.3*Math.sin(t/300+k)),0);
+    g.strokeStyle="rgba("+sc+",.25)";g.lineWidth=2;g.stroke()}g.restore();
+  // planets (depth sort)
+  var pls=IDS.map(function(id,i){var p=planetPos(i,t);p.id=id;p.i=i;return p}).sort(function(a,b){return a.y-b.y});
+  pls.forEach(function(p){var id=p.id,c=COL[id],rr=pSize(id);
+    // trail
+    for(var q=1;q<14;q++){var pp=planetPos(p.i,t-q*260);g.globalAlpha=.25*(1-q/14);g.beginPath();g.arc(pp.x,pp.y,rr*(1-q/20),0,6.283);g.fillStyle=c;g.fill()}g.globalAlpha=1;
+    var pg=g.createRadialGradient(p.x-rr*.35,p.y-rr*.35,rr*.1,p.x,p.y,rr);pg.addColorStop(0,"#fff");pg.addColorStop(.3,c);pg.addColorStop(1,"#0a0a18");
+    g.beginPath();g.arc(p.x,p.y,rr,0,6.283);g.fillStyle=pg;g.shadowColor=c;g.shadowBlur=30;g.fill();g.shadowBlur=0;
+    // ring for planet
+    g.beginPath();g.ellipse(p.x,p.y,rr*1.7,rr*.45,-.35,0,6.283);g.strokeStyle=c+"88";g.lineWidth=1.5;g.stroke();
+    var w=worthOf(id),d=w-500;g.textAlign="center";g.font="800 11px Inter,system-ui";g.fillStyle=c;g.fillText(NAME[id].toUpperCase(),p.x,p.y-rr-16);
+    g.font="700 11px JetBrains Mono,monospace";g.fillStyle=d>=0?"#9ff5c9":"#ff9bb0";g.fillText(money(w),p.x,p.y-rr-4);
+    // moons = held coins
+    var ml=moonList(id);ml.forEach(function(h,j){var ma=t/(900+j*120)+j*2.1,mr=rr+12+j*5,mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.6,b=Math.min(1,.35+h.x/3);
+      moons[id+h.symbol]={x:mx,y:my};g.beginPath();g.arc(mx,my,2.5+Math.min(4,h.x*1.4),0,6.283);g.fillStyle=h.x>=1?"rgba(159,245,201,"+b+")":"rgba(255,155,176,"+b+")";
+      g.shadowColor=g.fillStyle;g.shadowBlur=10;g.fill();g.shadowBlur=0});
+    p.rr=rr;window["P_"+id]=p});
+  // comets
+  for(var i2=comets.length-1;i2>=0;i2--){var cm=comets[i2];cm.t+=1;if(cm.t<0)continue;var tgt=window["P_"+cm.chain]||{x:CX,y:CY};
+    var tx=cm.ok?tgt.x:cm.midx,ty=cm.ok?tgt.y:cm.midy;cm.hist.unshift({x:cm.x,y:cm.y});if(cm.hist.length>22)cm.hist.pop();
+    cm.x+=(tx-cm.x)*.05;cm.y+=(ty-cm.y)*.05;var c2=COL[cm.chain];
+    cm.hist.forEach(function(h,q){g.globalAlpha=(1-q/22)*.8;g.beginPath();g.arc(h.x,h.y,3.4*(1-q/22),0,6.283);g.fillStyle=c2;g.fill()});g.globalAlpha=1;
+    g.beginPath();g.arc(cm.x,cm.y,3.6,0,6.283);g.fillStyle="#fff";g.shadowColor=c2;g.shadowBlur=16;g.fill();g.shadowBlur=0;
+    g.font="700 9px Inter,system-ui";g.fillStyle="#cfd6f5";g.textAlign="center";g.fillText("$"+cm.sym,cm.x,cm.y-9);
+    if(Math.hypot(tx-cm.x,ty-cm.y)<5){comets.splice(i2,1);
+      if(cm.ok){boom(cm.x,cm.y,c2,30,3);rings.push({x:cm.x,y:cm.y,r:4,v:3,a:.9,c:c2});txt(cm.x,cm.y-14,"BUY $"+cm.sym,"#c9b8ff",14)}
+      else{boom(cm.x,cm.y,"#ff4766",12,1.8);txt(cm.x,cm.y-10,"✕ "+cm.why,"#ff7a92",11)}}}
+  // fx
+  for(i2=rings.length-1;i2>=0;i2--){var rg=rings[i2];rg.r+=rg.v;rg.a*=.95;if(rg.a<.02||rg.r<=1){rings.splice(i2,1);continue}
+    g.beginPath();g.ellipse(rg.x,rg.y,rg.r,rg.r*.75,0,0,6.283);g.strokeStyle=rg.c;g.globalAlpha=rg.a;g.lineWidth=3;g.stroke();g.globalAlpha=1}
+  g.globalCompositeOperation="lighter";
+  for(i2=parts.length-1;i2>=0;i2--){var pa=parts[i2];pa.x+=pa.vx;pa.y+=pa.vy;pa.vx*=.975;pa.vy*=.975;pa.vy+=.015;pa.l-=.013;if(pa.l<=0){parts.splice(i2,1);continue}
+    g.globalAlpha=pa.l;g.fillStyle=pa.c;g.beginPath();g.arc(pa.x,pa.y,pa.r,0,6.283);g.fill()}
+  g.globalCompositeOperation="source-over";g.globalAlpha=1;
+  for(i2=texts.length-1;i2>=0;i2--){var tt=texts[i2];tt.y-=.6;tt.l-=.01;if(tt.l<=0){texts.splice(i2,1);continue}
+    g.globalAlpha=Math.min(1,tt.l*2);g.font="900 "+tt.sz+"px Inter,system-ui";g.textAlign="center";g.fillStyle=tt.c;g.shadowColor=tt.c;g.shadowBlur=14;g.fillText(tt.s,tt.x,tt.y);g.shadowBlur=0}
+  g.globalAlpha=1;g.setTransform(DPR,0,0,DPR,0,0);
+  if(flash>.01){g.fillStyle=flashC;g.globalAlpha=flash*.35;g.fillRect(0,0,W,H);g.globalAlpha=1;flash*=.9}
+}
+requestAnimationFrame(frame);
+
+function onEvent(e){var m=moons[e.chain+e.symbol],p=window["P_"+e.chain]||{x:CX,y:CY},x=m?m.x:p.x,y=m?m.y:p.y;
+  if(e.type==="sold"){boom(x,y,"#22f08a",90,6);boom(x,y,"#ffd23f",60,5);boom(x,y,"#fff",30,7);for(var k=0;k<4;k++)rings.push({x:x,y:y,r:6,v:4+k*2.5,a:1,c:k%2?"#ffd23f":"#22f08a"});
+    txt(x,y-18,"+"+money(e.usd),"#22f08a",26);zoomV+=.06;flash=1;flashC="#22f08a";banner("3× WIN","$"+e.symbol+" · "+NAME[e.chain]+" · +"+money(e.usd),"#22f08a")}
+  else if(e.type==="rugged"){for(var j=0;j<60;j++){var a=Math.random()*6.283,r=40+Math.random()*30;parts.push({x:x+Math.cos(a)*r,y:y+Math.sin(a)*r,vx:-Math.cos(a)*1.6,vy:-Math.sin(a)*1.6,l:1,c:"#ff4766",r:1.6})}
+    rings.push({x:x,y:y,r:60,v:-1.8,a:1,c:"#ff4766"});txt(x,y-14,"RUG −$5","#ff4766",20);zoomV-=.04;flash=.8;flashC="#ff2f55";banner("RUG PULL","$"+e.symbol+" · "+NAME[e.chain],"#ff4766")}
+  else{rings.push({x:p.x,y:p.y,r:5,v:2.4,a:.9,c:COL[e.chain]})}}
+
+function render(d){state=d;var t=d.total,pl=t.worth-t.start;
+  roll(document.getElementById("bal"),"b",t.worth,money);document.getElementById("bal").classList.toggle("neg",pl<0);
+  var pe=document.getElementById("pct");pe.textContent=(pl>=0?"▲ +":"▼ ")+(pl/t.start*100).toFixed(2)+"%  from "+money(t.start);pe.style.color=pl>=0?"#22f08a":"#ff4766";
+  var sc=0,pa=0,so=0,ru=0;d.chains.forEach(function(c){sc+=c.checked;pa+=c.bought;so+=c.sold;ru+=c.rugged});
+  roll(document.getElementById("s1"),"s1",sc);roll(document.getElementById("s2"),"s2",pa);roll(document.getElementById("s3"),"s3",so);roll(document.getElementById("s4"),"s4",ru);
+  // leaderboard with animated re-ordering
+  var bd=document.getElementById("board"),rk=d.chains.slice().sort(function(a,b){return (b.worth-b.start)-(a.worth-a.start)});
+  rk.forEach(function(c,i){var el=document.getElementById("r-"+c.id);if(!el){el=document.createElement("div");el.className="row";el.id="r-"+c.id;bd.appendChild(el)}
+    var p=c.worth-c.start;el.style.transform="translateY("+((i-Array.prototype.indexOf.call(bd.children,el))*46)+"px)";
+    el.innerHTML='<span class="rk">'+(i+1)+'</span><span class="dot" style="background:'+COL[c.id]+';color:'+COL[c.id]+'"></span><span class="nm">'+NAME[c.id]+
+      '</span><span><div class="v">'+money(c.worth)+'</div><div class="p" style="color:'+(p>=0?"#22f08a":"#ff4766")+'">'+(p>=0?"+":"-")+money(Math.abs(p)).slice(p<0?1:0)+'</div></span>'});
+  // comets for new scans
+  var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-10);
+  ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,9),chain:s.chain,ok:s.ok,why:s.why,
+    x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,midx:CX+Math.cos(a)*S*.95*(.5+Math.random()*.4),midy:CY+Math.sin(a)*S*.6*(.5+Math.random()*.4),t:-i*25,hist:[]})});
+  var evs=(d.events||[]).slice().reverse(),fr=[];evs.forEach(function(e){var k=e.chain+e.type+e.symbol+e.t;if(!seenE[k]){seenE[k]=1;fr.push(e)}});
+  if(!first)fr.forEach(function(e,i){setTimeout(function(){onEvent(e)},i*1400)});
+  document.getElementById("tick").innerHTML=(d.events||[]).slice(0,24).map(function(e){var c=e.type==="buy"?"#b9a6ff":e.type==="sold"?"#22f08a":"#ff4766";
+    return '<span class="tk"><b style="color:'+COL[e.chain]+'">● '+NAME[e.chain]+'</b> <b style="color:'+c+'">'+(e.type==="buy"?"BUY":e.type==="sold"?"SELL +"+money(e.usd):"RUG")+'</b> $'+String(e.symbol).replace(/</g,"")+'</span>'}).join("");
+  first=false}
+LH.start(render,function(ok,s){var e=document.getElementById("st");e.textContent="● "+s;e.style.color=ok?"#22f08a":"#ff4766"});
+})();
+</script></body></html>
