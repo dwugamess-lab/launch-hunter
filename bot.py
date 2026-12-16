@@ -65,7 +65,7 @@ TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
 CHAINS = [c.strip() for c in env("CHAINS", "solana,bsc,base,polygon,ton").split(",") if c.strip()]
 BUY_USD = env("BUY_USD", 5.0, float)
 TAKE_PROFIT_X = env("TAKE_PROFIT_X", 3.0, float)
-MIN_LIQUIDITY_USD = env("MIN_LIQUIDITY_USD", 2500.0, float)
+MIN_LIQUIDITY_USD = env("MIN_LIQUIDITY_USD", 1000.0, float)
 MAX_PAIR_AGE_MIN = env("MAX_PAIR_AGE_MIN", 120.0, float)
 MIN_SELLS_1H = env("MIN_SELLS_1H", 5, int)          # proof people CAN sell
 MAX_TOP_HOLDER_PCT = env("MAX_TOP_HOLDER_PCT", 20.0, float)
@@ -599,11 +599,11 @@ class PaperTrader:
                 self.close(p, price, realized + final, "sold", f"{x:.1f}x (rest sold at {steps[-1]:g}x)", notify)
                 return
             first = sold == 0
-            part = 0.5 if first else 0.25 * (1 - sold)
+            part = 0.5 if first else 0.5 * (1 - sold)
             got = self.value_now(p, price, part)
             sold += part
             realized += got
-            note = f"{'50%' if first else '25% of rest'} at {nxt:.1f}x"
+            note = f"{'50%' if first else '50% of rest'} at {nxt:.1f}x"
             self.db.x("INSERT INTO fills(t, pos_id, chain, symbol, frac, usd, x, note) VALUES(?,?,?,?,?,?,?,?)",
                       (now_ts(), p["id"], p["chain"], p["symbol"], part, got, x, note))
             notify(f"💰 {name}: sold {note} of {p['symbol']} → +${got:.2f} (pretend money)")
@@ -756,23 +756,25 @@ SETTINGS = {
     "bigpool": ("BIG_POOL_USD", float, 1000, 10_000_000, "pool size that counts as BIG ($)"),
     "buy":     ("BUY_USD", float, 1, 100, "buy amount for small pools ($)"),
     "bigbuy":  ("BIG_BUY_USD", float, 1, 500, "buy amount for big pools ($)"),
-    "half":    ("HALF_AT_X", float, 1.2, 20, "sell the first 50% at this price (x)"),
-    "rest":    ("REST_AT_X", float, 1.5, 50, "small pools: sell the rest at this price (x)"),
+    "half":    ("HALF_AT_X", float, 1.2, 20, "sell 50% at this price (x)"),
+    "second":  ("SECOND_AT_X", float, 1.3, 50, "then sell 50% of what is left at this price (x)"),
+    "allout":  ("ALL_AT_X", float, 1.4, 100, "sell everything left at this price (x)"),
     "stop":    ("STOP_LOSS_X", float, 0.05, 0.95, "big pools: sell the rest if price falls to this (x)"),
     "scan":    ("POLL_SECONDS", int, 10, 600, "seconds between scans"),
 }
-HALF_AT_X = SMALL_STEPS[0]
-REST_AT_X = SMALL_STEPS[-1]
+HALF_AT_X, SECOND_AT_X, ALL_AT_X = 2.1, 3.0, 4.0
 
 
 def rebuild_steps():
-    """Keep the sell steps in line with the half/rest settings."""
+    """Selling plan for every coin: 50% at 'half', 50% of the rest at 'second', everything at 'allout'."""
     global SMALL_STEPS, LADDER_STEPS
-    SMALL_STEPS = [HALF_AT_X, max(REST_AT_X, HALF_AT_X + 0.1)]
-    ladder = [HALF_AT_X]
-    while ladder[-1] + 1 < 10:
-        ladder.append(round(ladder[-1] + 1, 2))
-    LADDER_STEPS = ladder + [10.0]
+    a = HALF_AT_X
+    b = max(SECOND_AT_X, a + 0.1)
+    c = max(ALL_AT_X, b + 0.1)
+    SMALL_STEPS = LADDER_STEPS = [a, b, c]
+
+
+rebuild_steps()
 
 
 def set_setting(db, name, value, save=True):
@@ -781,7 +783,7 @@ def set_setting(db, name, value, save=True):
     if not lo <= v <= hi:
         raise ValueError(f"must be between {lo:g} and {hi:g}")
     globals()[var] = v
-    if name in ("half", "rest"):
+    if name in ("half", "second", "allout"):
         rebuild_steps()
     if save:
         db.put("cfg:" + name, v)
