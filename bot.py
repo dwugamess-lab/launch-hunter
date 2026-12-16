@@ -918,7 +918,6 @@ class Telegram:
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
-                time.sleep(5)
 
 
 # --------------------------------------------------------------- dashboard --
