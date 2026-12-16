@@ -227,8 +227,9 @@ def discover(chains):
             rel = pool.get("relationships") or {}
             for side in ("base_token", "quote_token"):
                 tid = ((rel.get(side) or {}).get("data") or {}).get("id", "")
-                if "_" in tid:
-                    found[c].add(tid.split("_", 1)[1])
+                net = GECKO_NET.get(c, c) + "_"
+                if tid.startswith(net):
+                    found[c].add(tid[len(net):])
         time.sleep(2.2)
     if "solana" in found:
         data = get_json(RUGCHECK + "/v1/stats/new_tokens") or []
