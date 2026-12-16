@@ -107,7 +107,9 @@ function rs(){DPR=Math.min(2,devicePixelRatio||1);MOB=innerWidth<=760;W=cv.clien
 addEventListener("resize",rs);rs();
 var stars=[];for(var i=0;i<460;i++)stars.push({x:Math.random(),y:Math.random(),z:Math.random(),tw:Math.random()*6});
 var state=null,seenS={},seenE={},first=true,shown={},zoom=1,zoomV=0,flash=0,flashC="#fff",slow=1;
-var comets=[],parts=[],rings=[],texts=[],coins=[],holes=[],moons={};
+var comets=[],parts=[],rings=[],texts=[],coins=[],holes=[],moons={},pump={},bounceT=0;
+function pumpScale(id){var p=pump[id];if(!p)return 1;var e=(T-p)/1000;if(e>1.6){delete pump[id];return 1}
+  return 1+.45*Math.abs(Math.sin(e*Math.PI*2.2))*(1-e/1.6)}
 function planetPos(i,t){var r=S*(.30+i*.135),sp=.00011/(1+i*.55),a=t*sp+i*1.7;return{x:CX+Math.cos(a)*r,y:CY+Math.sin(a)*r*.6,r:r}}
 function chainOf(id){return state?state.chains.filter(function(c){return c.id===id})[0]:null}
 function worthOf(id){var c=chainOf(id);return c?c.worth:500}
@@ -137,10 +139,13 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
     g.fillStyle=hg;g.beginPath();g.arc(bh.x,bh.y,Math.max(.1,rr2*2.2),0,6.283);g.fill();
     for(var q=0;q<3;q++){var a=Math.random()*6.283,d=rr2*(2+Math.random()*2);parts.push({x:bh.x+Math.cos(a)*d,y:bh.y+Math.sin(a)*d,vx:-Math.cos(a)*1.8+Math.sin(a)*1.2,vy:-Math.sin(a)*1.8-Math.cos(a)*1.2,l:.8,c:"#ff4766",r:1.4})}}
   var pls=IDS.map(function(id,i){var p=planetPos(i,t);p.id=id;p.i=i;return p}).sort(function(a,b){return a.y-b.y});
-  pls.forEach(function(p){var id=p.id,c=COL[id],rr=pSize(id);
+  // shooting stars that bounced off: drift and fade in the background, behind the planets
+  drawComets(true);
+  pls.forEach(function(p){var id=p.id,c=COL[id],rr=pSize(id)*pumpScale(id),pumping=pump[id]!==undefined;
     for(var q=1;q<14;q++){var pp=planetPos(p.i,t-q*260);g.globalAlpha=.22*(1-q/14);g.beginPath();g.arc(pp.x,pp.y,rr*(1-q/20),0,6.283);g.fillStyle=c;g.fill()}g.globalAlpha=1;
     var pg=g.createRadialGradient(p.x-rr*.35,p.y-rr*.35,rr*.1,p.x,p.y,rr);pg.addColorStop(0,"#fff");pg.addColorStop(.3,c);pg.addColorStop(1,"#0a0a18");
-    g.beginPath();g.arc(p.x,p.y,rr,0,6.283);g.fillStyle=pg;g.shadowColor=c;g.shadowBlur=30;g.fill();g.shadowBlur=0;
+    g.beginPath();g.arc(p.x,p.y,rr,0,6.283);g.fillStyle=pg;g.shadowColor=c;g.shadowBlur=pumping?70:30;g.fill();g.shadowBlur=0;
+    if(pumping){g.beginPath();g.arc(p.x,p.y,rr*1.35,0,6.283);g.strokeStyle=c;g.globalAlpha=.6;g.lineWidth=3;g.stroke();g.globalAlpha=1}
     g.beginPath();g.ellipse(p.x,p.y,rr*1.7,rr*.45,-.35,0,6.283);g.strokeStyle=c+"99";g.lineWidth=1.5;g.stroke();
     var w=worthOf(id),d=w-500,fs=MOB?11:13;
     pill(p.x,p.y-rr-(MOB?24:30),NAME[id].toUpperCase(),c,"#05060f",fs);
@@ -148,15 +153,8 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
     (state&&state.holding||[]).filter(function(h){return h.chain===id}).forEach(function(h,j){var ma=t/(900+j*120)+j*2.1,mr=rr+12+j*4.5,mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.6,b=Math.min(1,.35+h.x/3);
       moons[id+h.symbol]={x:mx,y:my};g.beginPath();g.arc(mx,my,2.5+Math.min(4,h.x*1.4),0,6.283);g.fillStyle=h.x>=1?"rgba(159,245,201,"+b+")":"rgba(255,155,176,"+b+")";g.shadowColor=g.fillStyle;g.shadowBlur=10;g.fill();g.shadowBlur=0});
     window["P_"+id]=p});
-  for(var i2=comets.length-1;i2>=0;i2--){var cm=comets[i2];cm.t+=slow;if(cm.t<0)continue;var tgt=window["P_"+cm.chain]||{x:CX,y:CY};
-    var tx=cm.ok?tgt.x:cm.midx,ty=cm.ok?tgt.y:cm.midy;cm.hist.unshift({x:cm.x,y:cm.y});if(cm.hist.length>22)cm.hist.pop();
-    cm.x+=(tx-cm.x)*.05*slow;cm.y+=(ty-cm.y)*.05*slow;var c2=COL[cm.chain];
-    cm.hist.forEach(function(h,q){g.globalAlpha=(1-q/22)*.8;g.beginPath();g.arc(h.x,h.y,3.4*(1-q/22),0,6.283);g.fillStyle=c2;g.fill()});g.globalAlpha=1;
-    g.beginPath();g.arc(cm.x,cm.y,3.6,0,6.283);g.fillStyle="#fff";g.shadowColor=c2;g.shadowBlur=16;g.fill();g.shadowBlur=0;
-    g.font="700 "+(MOB?9:11)+"px Inter,system-ui";g.fillStyle="#dfe5ff";g.textAlign="center";g.fillText("$"+cm.sym,cm.x,cm.y-10);
-    if(Math.hypot(tx-cm.x,ty-cm.y)<5){comets.splice(i2,1);
-      if(cm.ok){boom(cm.x,cm.y,c2,34,3.2);rings.push({x:cm.x,y:cm.y,r:4,v:3,a:.9,c:c2});txt(cm.x,cm.y-16,"BUY $"+cm.sym,"#c9b8ff",15);SFX.buy()}
-      else{boom(cm.x,cm.y,"#ff4766",12,1.8);txt(cm.x,cm.y-10,"✕ "+(WHY[cm.why]||cm.why),"#ff8aa0",MOB?10:12)}}}
+  updateComets();drawComets(false);
+  var i2;
   for(i2=rings.length-1;i2>=0;i2--){var rg=rings[i2];rg.r+=rg.v*slow;rg.a*=Math.pow(.95,slow);if(rg.a<.02||rg.r<=1){rings.splice(i2,1);continue}
     g.beginPath();g.ellipse(rg.x,rg.y,rg.r,rg.r*.75,0,0,6.283);g.strokeStyle=rg.c;g.globalAlpha=rg.a;g.lineWidth=3;g.stroke();g.globalAlpha=1}
   g.globalCompositeOperation="lighter";
@@ -172,6 +170,30 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
   if(flash>.01){g.fillStyle=flashC;g.globalAlpha=flash*.35;g.fillRect(0,0,W,H);g.globalAlpha=1;flash*=.92}
 }
 requestAnimationFrame(frame);
+/* ---- shooting stars: each one is a new coin heading for its chain's planet ---- */
+function updateComets(){
+  for(var i=comets.length-1;i>=0;i--){var cm=comets[i];cm.t+=slow;if(cm.t<0)continue;
+    var P=window["P_"+cm.chain];if(!P)continue;
+    cm.hist.unshift({x:cm.x,y:cm.y});if(cm.hist.length>(cm.state==="fly"?22:10))cm.hist.pop();
+    if(cm.state==="fly"){var rr=pSize(cm.chain),dx=P.x-cm.x,dy=P.y-cm.y,d=Math.hypot(dx,dy)||1,
+        sp=Math.max(4,Math.min(11,d*.045))*slow;
+      cm.vx+=(dx/d*sp-cm.vx)*.18;cm.vy+=(dy/d*sp-cm.vy)*.18;cm.x+=cm.vx;cm.y+=cm.vy;
+      if(d<rr+6){var c=COL[cm.chain];
+        if(cm.ok){pump[cm.chain]=T;boom(P.x,P.y,c,40,3.5);boom(P.x,P.y,"#fff",16,2.5);rings.push({x:P.x,y:P.y,r:rr,v:3,a:1,c:c});
+          rings.push({x:P.x,y:P.y,r:rr,v:5,a:.8,c:"#ffd23f"});txt(P.x,P.y-rr-46,"✓ BUY $"+cm.sym,"#ffd23f",MOB?14:17);SFX.ching();comets.splice(i,1)}
+        else{var nx=-dx/d,ny=-dy/d,tw=(Math.random()-.5)*1.4;          /* bounce: push straight back out, with a little spin */
+          cm.vx=(nx*Math.cos(tw)-ny*Math.sin(tw))*4.2;cm.vy=(nx*Math.sin(tw)+ny*Math.cos(tw))*4.2;
+          cm.state="bounce";cm.a=1;boom(cm.x,cm.y,"#ff4766",10,2);rings.push({x:P.x,y:P.y,r:rr+2,v:1.2,a:.6,c:"#ff4766"});
+          txt(cm.x+nx*14,cm.y+ny*14-6,"✕ $"+cm.sym+" · "+(WHY[cm.why]||cm.why),"#ff8aa0",MOB?10:12);
+          if(T-bounceT>900){SFX.bonk();bounceT=T}}}}
+    else{cm.x+=cm.vx*slow;cm.y+=cm.vy*slow;cm.vx*=.985;cm.vy*=.985;cm.a-=.0045*slow;if(cm.a<=0)comets.splice(i,1)}}}
+function drawComets(bounced){
+  comets.forEach(function(cm){if(cm.t<0||(cm.state==="bounce")!==bounced)return;
+    var c2=bounced?"#7d86a8":COL[cm.chain],al=bounced?cm.a*.6:1;
+    cm.hist.forEach(function(h,q){g.globalAlpha=(1-q/cm.hist.length)*.8*al;g.beginPath();g.arc(h.x,h.y,(bounced?2.4:3.4)*(1-q/cm.hist.length),0,6.283);g.fillStyle=c2;g.fill()});
+    g.globalAlpha=al;g.beginPath();g.arc(cm.x,cm.y,bounced?2.6:3.8,0,6.283);g.fillStyle=bounced?"#aab0c8":"#fff";g.shadowColor=c2;g.shadowBlur=bounced?4:16;g.fill();g.shadowBlur=0;
+    if(!bounced||cm.a>.6){g.font="700 "+(MOB?9:11)+"px Inter,system-ui";g.fillStyle=bounced?"#8890aa":"#dfe5ff";g.textAlign="center";g.fillText("$"+cm.sym,cm.x,cm.y-10)}
+    g.globalAlpha=1})}
 function planetAt(ev){var r=cv.getBoundingClientRect(),x=ev.clientX-r.left,y=ev.clientY-r.top,best=null,bd=1e9;
   IDS.forEach(function(id){var p=window["P_"+id];if(!p)return;var rr=pSize(id),
     px=CX+(p.x-CX)*zoom,py=CY+(p.y-CY)*zoom,d=Math.min(Math.hypot(x-px,y-py),Math.hypot(x-px,y-(py-rr-20)));
@@ -240,8 +262,8 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;
   var b=bestToday(d);if(b){document.getElementById("bestv").innerHTML='$'+String(b.symbol).replace(/</g,"")+' <span style="color:#22f08a">'+b.x.toFixed(1)+'×</span>';
     document.getElementById("bests").textContent=NAME[b.chain]+" · "+(b.how==="sold"?"sold at this price":"highest price reached")}
   var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-10);
-  ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),chain:s.chain,ok:s.ok,why:s.why,
-    x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,midx:CX+Math.cos(a)*S*.95*(.5+Math.random()*.4),midy:CY+Math.sin(a)*S*.6*(.5+Math.random()*.4),t:-i*25,hist:[]})});
+  ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),chain:s.chain,ok:s.ok,why:s.why,state:"fly",
+    x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,vx:-Math.cos(a)*3+(Math.random()-.5)*4,vy:-Math.sin(a)*3+(Math.random()-.5)*4,t:-i*40,hist:[]})});
   var evs=(d.events||[]).slice().reverse(),fr=[];evs.forEach(function(e){var k=e.chain+e.type+e.symbol+e.t;if(!seenE[k]){seenE[k]=1;fr.push(e)}});
   if(!first)fr.forEach(function(e,i){setTimeout(function(){onEvent(e)},i*2200)});
   document.getElementById("tick").innerHTML=(d.events||[]).slice(0,24).map(function(e){var c=e.type==="buy"?"#b9a6ff":e.type==="sold"?"#22f08a":"#ff4766";

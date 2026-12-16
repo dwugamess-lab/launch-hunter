@@ -18,7 +18,10 @@ var SFX=(function(){
     on:function(){return on},
     win:function(){if(!on)return;[1046,1318,1568,2093].forEach(function(f,i){tone(f,i*.07,.35,"triangle",.16)});tone(2637,.3,.6,"sine",.1)},
     rug:function(){if(!on)return;noise(0,.9,.4);tone(110,0,.8,"sawtooth",.12);tone(70,.15,.9,"sine",.15)},
-    buy:function(){if(!on)return;tone(660,0,.09,"square",.06);tone(990,.07,.12,"square",.05)}
+    buy:function(){if(!on)return;tone(660,0,.09,"square",.06);tone(990,.07,.12,"square",.05)},
+    ching:function(){if(!on)return;tone(1760,0,.5,"sine",.16);tone(2637,.04,.6,"sine",.11);tone(3520,.08,.45,"triangle",.06);
+      tone(1760,.32,.35,"sine",.08);tone(2637,.36,.4,"sine",.06)},
+    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)}
   };
 })();
 function soundButton(parent){
