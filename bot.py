@@ -76,6 +76,12 @@ RUG_DROP_X = env("RUG_DROP_X", 0.05, float)          # price fell to 5% of entry
 SLIPPAGE_PCT = env("SLIPPAGE_PCT", 2.0, float)
 MAX_BUYS_PER_HOUR = env("MAX_BUYS_PER_HOUR", 5, int)  # per chain
 MAX_OPEN_PER_CHAIN = env("MAX_OPEN_PER_CHAIN", 100, int)
+LADDER_ON = env("LADDER", "1") == "1"              # big-pool rule on/off
+BIG_POOL_USD = env("BIG_POOL_USD", 10000.0, float)  # pools this big use the ladder rule
+BIG_BUY_USD = env("BIG_BUY_USD", 20.0, float)
+LADDER_STEPS = [2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.0]   # 50% at 2.1x, 25% of rest each +1x, all at 10x
+SMALL_STEPS = [2.1, 3.0]                            # small pools: 50% at 2.1x, the rest at 3x
+STOP_LOSS_X = env("STOP_LOSS_X", 0.5, float)        # ladder coins: sell the rest if price halves
 START_WALLET_USD = env("START_WALLET_USD", 500.0, float)   # pretend money per chain
 DASHBOARD_PORT = env("DASHBOARD_PORT", 8080, int)
 DASHBOARD_KEY = env("DASHBOARD_KEY", "")
@@ -179,8 +185,16 @@ class DB:
                 proceeds_usd REAL, note TEXT);
             CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS history(t REAL, chain TEXT, cash REAL, worth REAL);
+            CREATE TABLE IF NOT EXISTS fills(t REAL, pos_id INTEGER, chain TEXT, symbol TEXT,
+                frac REAL, usd REAL, x REAL, note TEXT);
             """
         )
+        for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
+                    "realized REAL DEFAULT 0", "next_x REAL"):
+            try:
+                self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
+            except sqlite3.OperationalError:
+                pass  # column already there
         self.conn.commit()
 
     def q(self, sql, args=()):
@@ -477,27 +491,38 @@ class PaperTrader:
                          (chain,))[0]["n"]
 
     def cash(self, chain):
-        r = self.db.q("SELECT COALESCE(SUM(cost_usd),0) spent,"
-                      " COALESCE(SUM(proceeds_usd),0) back FROM positions WHERE chain=?", (chain,))[0]
+        r = self.db.q("SELECT COALESCE(SUM(cost_usd),0) spent, COALESCE(SUM(CASE WHEN status='open'"
+                      " THEN COALESCE(realized,0) ELSE COALESCE(proceeds_usd,0) END),0) back"
+                      " FROM positions WHERE chain=?", (chain,))[0]
         return START_WALLET_USD - r["spent"] + r["back"]
+
+    @staticmethod
+    def is_big(pair):
+        return LADDER_ON and fnum((pair.get("liquidity") or {}).get("usd")) >= BIG_POOL_USD
 
     def buy(self, chain, token, pair, sell_tax):
         price = fnum(pair.get("priceUsd"))
         fee = FEE_USD.get(chain, 0.1)
         fill = price * (1 + SLIPPAGE_PCT / 100)          # we pay a bit more than screen price
-        amount = max(BUY_USD - fee, 0) / fill
+        big = self.is_big(pair)
+        cost = BIG_BUY_USD if big else BUY_USD
+        amount = max(cost - fee, 0) / fill
         sym = (pair.get("baseToken") or {}).get("symbol") or "?"
         self.db.x(
             "INSERT INTO positions(chain, token, symbol, pair, opened_at, entry_price, amount,"
-            " cost_usd, sell_tax, status, last_price) VALUES(?,?,?,?,?,?,?,?,?, 'open', ?)",
-            (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, BUY_USD,
-             sell_tax, price))
-        log.info("PAPER BUY %s %s at $%.10g", chain, sym, fill)
-        return sym
+            " cost_usd, sell_tax, status, last_price, tier, sold_frac, realized, next_x)"
+            " VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, 0, 0, ?)",
+            (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, cost,
+             sell_tax, price, "ladder" if big else "basic", LADDER_STEPS[0] if big else None))
+        log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
+        return sym, cost, big
 
-    def value_now(self, pos, price):
+    def value_now(self, pos, price, frac=None):
+        """What selling `frac` of the ORIGINAL amount (default: all that is left) brings, after costs."""
+        if frac is None:
+            frac = 1 - (pos["sold_frac"] or 0)
         fee = FEE_USD.get(pos["chain"], 0.1)
-        gross = pos["amount"] * price * (1 - SLIPPAGE_PCT / 100) * (1 - (pos["sell_tax"] or 0))
+        gross = pos["amount"] * frac * price * (1 - SLIPPAGE_PCT / 100) * (1 - (pos["sell_tax"] or 0))
         return max(gross - fee, 0.0)
 
     def update(self, notify):
@@ -521,10 +546,40 @@ class PaperTrader:
                 x = price / p["entry_price"] if p["entry_price"] else 0
                 self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?) WHERE id=?",
                           (price, x, p["id"]))
+                realized = p["realized"] or 0
                 if liq < RUG_LIQUIDITY_USD or x <= RUG_DROP_X:
-                    self.close(p, price, 0.0, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
-                elif x >= TAKE_PROFIT_X:
-                    self.close(p, price, self.value_now(p, price), "sold", f"{x:.1f}x", notify)
+                    self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
+                else:
+                    self.ladder(p, price, x, notify)
+
+    def ladder(self, p, price, x, notify):
+        """Big pools: 50% at 2.1x, 25% of what is left at each +1x, all at 10x, rest out if price halves.
+        Small pools: 50% at 2.1x, the rest at 3x."""
+        big = p["tier"] == "ladder"
+        steps = LADDER_STEPS if big else SMALL_STEPS
+        sold, realized, nxt = p["sold_frac"] or 0, p["realized"] or 0, p["next_x"] or steps[0]
+        name = CHAIN_NAMES.get(p["chain"], p["chain"])
+        if big and x <= STOP_LOSS_X:
+            final = self.value_now(p, price)
+            self.close(p, price, realized + final, "sold", f"stop-loss {x:.2f}x", notify)
+            return
+        while x >= nxt:
+            if nxt >= steps[-1]:
+                final = self.value_now(dict(p, sold_frac=sold), price)
+                self.close(p, price, realized + final, "sold", f"{x:.1f}x (rest sold at {steps[-1]:g}x)", notify)
+                return
+            part = 0.5 if nxt == steps[0] else 0.25 * (1 - sold)
+            got = self.value_now(p, price, part)
+            sold += part
+            realized += got
+            note = f"{'50%' if nxt == steps[0] else '25% of rest'} at {nxt:.1f}x"
+            self.db.x("INSERT INTO fills(t, pos_id, chain, symbol, frac, usd, x, note) VALUES(?,?,?,?,?,?,?,?)",
+                      (now_ts(), p["id"], p["chain"], p["symbol"], part, got, x, note))
+            notify(f"💰 {name}: sold {note} of {p['symbol']} → +${got:.2f} (pretend money)")
+            log.info("PART SELL %s %s %s $%.2f", p["chain"], p["symbol"], note, got)
+            nxt = steps[steps.index(nxt) + 1]
+        self.db.x("UPDATE positions SET sold_frac=?, realized=?, next_x=? WHERE id=?",
+                  (sold, realized, nxt, p["id"]))
 
     def close(self, p, price, proceeds, status, note, notify):
         self.db.x("UPDATE positions SET status=?, closed_at=?, exit_price=?, proceeds_usd=?,"
@@ -532,9 +587,12 @@ class PaperTrader:
         name = CHAIN_NAMES.get(p["chain"], p["chain"])
         if status == "sold":
             notify(f"✅ {name}: sold {p['symbol']} at {note}. "
-                   f"${p['cost_usd']:.2f} → ${proceeds:.2f} (pretend money)")
+                   f"${p['cost_usd']:.2f} → ${proceeds:.2f} in total (pretend money)")
         else:
-            notify(f"❌ {name}: {p['symbol']} rugged ({note}). Lost ${p['cost_usd']:.2f} (pretend money)")
+            res = proceeds - p["cost_usd"]
+            notify(f"❌ {name}: {p['symbol']} rugged ({note}). " +
+                   (f"Already sold part earlier, so overall +${res:.2f}" if res >= 0 else f"Lost ${-res:.2f}") +
+                   " (pretend money)")
         log.info("CLOSE %s %s %s %s", p["chain"], p["symbol"], status, note)
 
 
@@ -555,10 +613,13 @@ def chain_stats(db, chain, since=0.0):
             s["got_back"] += p["proceeds_usd"] or 0
         elif p["status"] == "rugged":
             s["rugged"] += 1
+            s["got_back"] += p["proceeds_usd"] or 0   # ladder coins may have sold part before the rug
         else:
             s["open"] += 1
+            s["got_back"] += p["realized"] or 0
             fee = FEE_USD.get(chain, 0.1)
-            val = p["amount"] * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0)) - fee
+            left = 1 - (p["sold_frac"] or 0)
+            val = p["amount"] * left * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0)) - fee
             s["open_value"] += max(val, 0)
         if s["best"] is None or (p["peak_x"] or 0) > (s["best"]["peak_x"] or 0):
             s["best"] = p
@@ -567,27 +628,22 @@ def chain_stats(db, chain, since=0.0):
 
 
 def what_if_half_at_2x(db, chain, since=0.0):
-    """Same coins, other rule: sell half at 2x, the rest at 3x. Returns profit/loss in $."""
-    fee = FEE_USD.get(chain, 0.1)
+    """Comparison: the OLD rule (sell everything at 3x) on the same small-pool coins. Profit/loss in $."""
     keep = (1 - SLIPPAGE_PCT / 100)
+    fee = FEE_USD.get(chain, 0.1)
     net = 0.0
     for p in db.q("SELECT * FROM positions WHERE chain=? AND opened_at>=?", (chain, since)):
-        half = p["amount"] / 2
         tax = 1 - (p["sell_tax"] or 0)
-        peak = p["peak_x"] or 0
-        if peak < 2:   # never reached 2x: exactly the same as the normal rule
-            if p["status"] == "sold":
-                got = p["proceeds_usd"] or 0
-            elif p["status"] == "rugged":
-                got = 0
-            else:
-                got = max(p["amount"] * (p["last_price"] or 0) * keep * tax - fee, 0)
+        if (p["tier"] or "basic") == "ladder":   # big-pool coins: same as now, so totals compare fairly
+            left = 1 - (p["sold_frac"] or 0)
+            got = (p["proceeds_usd"] or 0) if p["status"] != "open" else \
+                (p["realized"] or 0) + max(p["amount"] * left * (p["last_price"] or 0) * keep * tax - fee, 0)
+        elif (p["peak_x"] or 0) >= 3:
+            got = max(p["amount"] * p["entry_price"] * 3 * keep * tax - fee, 0)
+        elif p["status"] == "open":
+            got = max(p["amount"] * (p["last_price"] or 0) * keep * tax - fee, 0)
         else:
-            got = max(half * p["entry_price"] * 2 * keep * tax - fee, 0)
-            if p["status"] == "sold":
-                got += max(half * (p["exit_price"] or 0) * keep * tax - fee, 0)
-            elif p["status"] == "open":
-                got += max(half * (p["last_price"] or 0) * keep * tax - fee, 0)
+            got = 0.0
         net += got - p["cost_usd"]
     return net
 
@@ -630,7 +686,7 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
         total["best"] = None
         parts.append(fmt_block(f"\n🧮 ALL {len(CHAINS)} TOGETHER", total))
     alt = [(CHAIN_NAMES.get(c, c), what_if_half_at_2x(db, c, since)) for c in CHAINS]
-    parts.append("\n🔀 What-if: sell HALF at 2x, rest at 3x (same coins):")
+    parts.append("\n🔀 What-if OLD rule: sell ALL at 3x (same small-pool coins):")
     for name, v in alt:
         parts.append(f"{name}: {'+' if v >= 0 else '-'}${abs(v):.2f}")
     tot = sum(v for _, v in alt)
@@ -733,6 +789,9 @@ def dashboard_data(db):
             events.append({"t": p["closed_at"], "chain": p["chain"], "type": p["status"],
                            "symbol": p["symbol"], "usd": p["proceeds_usd"] or 0,
                            "note": p["note"] or ""})
+    for f in db.q("SELECT * FROM fills ORDER BY t DESC LIMIT 100"):
+        events.append({"t": f["t"], "chain": f["chain"], "type": "sold", "symbol": f["symbol"],
+                       "usd": f["usd"], "note": f["note"]})
     events.sort(key=lambda e: e["t"], reverse=True)
     hist = {}
     for h in db.q("SELECT * FROM history WHERE t>? ORDER BY t", (now_ts() - 14 * 86400,)):
@@ -864,7 +923,7 @@ def scan_once(db, trader, notify):
             reason, sell_tax = safety_check(chain, t, pair)
             if reason is None and trader.open_count(chain) >= MAX_OPEN_PER_CHAIN:
                 reason = "limit: too many coins held"
-            if reason is None and trader.cash(chain) < BUY_USD:
+            if reason is None and trader.cash(chain) < (BIG_BUY_USD if trader.is_big(pair) else BUY_USD):
                 reason = "limit: pretend wallet empty"
             if reason is None and trader.buys_last_hour(chain) >= MAX_BUYS_PER_HOUR:
                 reason = "limit: too many buys this hour"
@@ -876,8 +935,9 @@ def scan_once(db, trader, notify):
             if reason:
                 log.info("skip %s %s: %s", chain, sym, reason)
             else:
-                trader.buy(chain, t, pair, sell_tax)
-                notify(f"🟡 {CHAIN_NAMES.get(chain, chain)}: pretend-bought ${BUY_USD:.0f} of {sym} "
+                _, cost, big = trader.buy(chain, t, pair, sell_tax)
+                notify(f"🟡 {CHAIN_NAMES.get(chain, chain)}: pretend-bought ${cost:.0f} of {sym} "
+                       f"{'(big pool: ladder rule) ' if big else ''}"
                        f"(passed all safety checks)")
             time.sleep(0.5)
 

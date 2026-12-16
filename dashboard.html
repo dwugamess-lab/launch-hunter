@@ -194,17 +194,17 @@
         el.innerHTML='<h3><span class="acct">'+c.name.toUpperCase()+' ACCOUNT</span><span class="badge flat" id="pl-'+c.id+'">$0.00</span></h3>'+
           '<div class="cash" id="cc-'+c.id+'"></div><div class="cashlbl">pretend cash left in the '+c.name+' account (started '+money(c.start)+')</div>'+
           '<div class="bar"><i id="cb-'+c.id+'"></i></div>'+
-          '<div class="stats"><div><b id="s1-'+c.id+'"></b>bought</div><div><b id="s2-'+c.id+'" style="color:var(--green)"></b>sold 3×</div>'+
+          '<div class="stats"><div><b id="s1-'+c.id+'"></b>bought</div><div><b id="s2-'+c.id+'" style="color:var(--green)"></b>sold</div>'+
           '<div><b id="s3-'+c.id+'" style="color:var(--red)"></b>rugged</div><div><b id="s4-'+c.id+'"></b>holding</div></div>'+
           '<div class="worth">Total worth <b id="cw-'+c.id+'"></b> · checked <b id="ck-'+c.id+'"></b> coins</div>'+
-          '<div class="worth">What-if <b>half at 2×</b> rule: <b id="alt-'+c.id+'"></b></div>';
+          '<div class="worth">Old rule <b>(all at 3×)</b> would be: <b id="alt-'+c.id+'"></b></div>';
         box.appendChild(el)}
       tween($("cc-"+c.id),"cc"+c.id,c.cash);
       $("cb-"+c.id).style.width=Math.max(0,Math.min(100,c.cash/c.start*100))+"%";
       $("s1-"+c.id).textContent=c.bought;$("s2-"+c.id).textContent=c.sold;
       $("s3-"+c.id).textContent=c.rugged;$("s4-"+c.id).textContent=c.open;
       $("cw-"+c.id).textContent=money(c.worth);$("ck-"+c.id).textContent=c.checked;
-      if(c.alt_net!==undefined){var ae=$("alt-"+c.id),pv=c.worth-c.start;ae.textContent=(c.alt_net>=0?"+":"-")+money(Math.abs(c.alt_net))+(Math.abs(c.alt_net-pv)<0.01?" (same)":c.alt_net>pv?" ▲ better":" ▼ worse");
+      if(c.alt_net!==undefined){var ae=$("alt-"+c.id),pv=c.worth-c.start;ae.textContent=(c.alt_net>=0?"+":"-")+money(Math.abs(c.alt_net))+(Math.abs(c.alt_net-pv)<0.01?" (same)":c.alt_net>pv?" ▲ old rule better":" ▼ new rule better");
         ae.style.color=c.alt_net>pv+0.01?"var(--green)":c.alt_net<pv-0.01?"var(--red)":"var(--mut)"}
       var p=c.worth-c.start,b=$("pl-"+c.id);
       b.className="badge "+(p>0.005?"pos":p<-0.005?"neg":"flat");
