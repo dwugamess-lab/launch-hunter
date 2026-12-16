@@ -815,21 +815,50 @@ class Telegram:
             except requests.RequestException as e:
                 log.warning("telegram send failed: %s", type(e).__name__)  # never log the token
 
+    def offset_save(self, db):
+        db.put("tg_offset", self.offset)
+
     def listen(self, db, stop):
         """Answer /status /open /report /help, only in YOUR chat."""
         if not self.enabled:
             return
+        self.offset = int(fnum(db.get("tg_offset"), 0))
+        if not self.offset:   # first run: ignore old messages waiting in Telegram
+            try:
+                old = _session.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
+                                   params={"timeout": 0, "offset": -1}, timeout=20).json().get("result") or []
+                if old:
+                    self.offset = old[-1]["update_id"] + 1
+                    self.offset_save(db)
+            except Exception:
+                pass
         while not stop.is_set():
             try:
                 r = _session.get(f"https://api.telegram.org/bot{self.token}/getUpdates",
                                  params={"timeout": 30, "offset": self.offset}, timeout=40)
                 for u in (r.json().get("result") or []):
                     self.offset = u["update_id"] + 1
+                    self.offset_save(db)            # never handle the same command twice
                     msg = u.get("message") or {}
                     if str((msg.get("chat") or {}).get("id")) != self.chat_id:
                         continue
                     cmd = (msg.get("text") or "").split()[0].split("@")[0].lower() if msg.get("text") else ""
-                    if cmd == "/reset":
+                    if cmd == "/update":
+                        here = os.path.dirname(os.path.abspath(__file__))
+                        self.send("⏳ Checking GitHub for a new version…")
+                        import subprocess
+                        r = subprocess.run(["git", "-C", here, "pull", "--ff-only"], capture_output=True, text=True, timeout=120)
+                        out = (r.stdout + r.stderr).strip()
+                        if r.returncode != 0:
+                            self.send("❌ Update failed:\n" + out[-600:])
+                        elif "Already up to date" in out:
+                            self.send("✅ Already up to date. Nothing to change.")
+                        else:
+                            self.send("✅ New version downloaded. Restarting… (back in about 15 seconds; "
+                                      "your records and settings are kept)")
+                            self.offset_save(db)
+                            threading.Timer(2.0, lambda: os._exit(0)).start()   # the server starts it again
+                    elif cmd == "/reset":
                         parts = (msg.get("text") or "").split()
                         if len(parts) == 2 and parts[1].lower() == "yes":
                             stamp = reset_all(db)
@@ -874,7 +903,8 @@ class Telegram:
                                   "/dashboard – D1, your private live screen\n"
                                   "/show – D2, the public showcase link\n"
                                   "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)\n"
-                                  "/reset – start fresh: all accounts back to $500")
+                                  "/reset – start fresh: all accounts back to $500\n"
+                                  "/update – download the newest version from GitHub")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
