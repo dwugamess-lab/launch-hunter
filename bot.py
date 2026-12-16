@@ -81,7 +81,7 @@ BIG_POOL_USD = env("BIG_POOL_USD", 10000.0, float)  # pools this big use the lad
 BIG_BUY_USD = env("BIG_BUY_USD", 20.0, float)
 LADDER_STEPS = [2.1, 3.1, 4.1, 5.1, 6.1, 7.1, 8.1, 9.1, 10.0]   # 50% at 2.1x, 25% of rest each +1x, all at 10x
 SMALL_STEPS = [2.1, 3.0]                            # small pools: 50% at 2.1x, the rest at 3x
-STOP_LOSS_X = env("STOP_LOSS_X", 0.5, float)        # ladder coins: sell the rest if price halves
+STOP_LOSS_X = env("STOP_LOSS_X", 0.75, float)       # all coins: sell the rest if price falls this far
 START_WALLET_USD = env("START_WALLET_USD", 500.0, float)   # pretend money per chain
 DASHBOARD_PORT = env("DASHBOARD_PORT", 8080, int)
 DASHBOARD_KEY = env("DASHBOARD_KEY", "")
@@ -593,7 +593,7 @@ class PaperTrader:
             later = [v for v in steps[1:] if v >= nxt - 1e-9]
             nxt = later[0] if later else steps[-1]
         name = CHAIN_NAMES.get(p["chain"], p["chain"])
-        if big and x <= STOP_LOSS_X:
+        if x <= STOP_LOSS_X:
             final = self.value_now(p, price)
             self.close(p, price, realized + final, "sold", f"stop-loss {x:.2f}x", notify)
             return
@@ -763,7 +763,7 @@ SETTINGS = {
     "half":    ("HALF_AT_X", float, 1.2, 20, "sell 50% at this price (x)"),
     "second":  ("SECOND_AT_X", float, 1.3, 50, "then sell 50% of what is left at this price (x)"),
     "allout":  ("ALL_AT_X", float, 1.4, 100, "sell everything left at this price (x)"),
-    "stop":    ("STOP_LOSS_X", float, 0.05, 0.95, "big pools: sell the rest if price falls to this (x)"),
+    "stop":    ("STOP_LOSS_X", float, 0.05, 0.95, "all coins: sell the rest if price falls to this (x)"),
     "scan":    ("POLL_SECONDS", int, 10, 600, "seconds between scans"),
 }
 HALF_AT_X, SECOND_AT_X, ALL_AT_X = 2.1, 3.0, 4.0
