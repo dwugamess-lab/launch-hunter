@@ -191,7 +191,8 @@ class DB:
         )
         for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
                     "realized REAL DEFAULT 0", "next_x REAL", "impact REAL DEFAULT 0",
-                    "low_x REAL", "after_peak REAL", "watch_until REAL"):
+                    "low_x REAL", "after_peak REAL", "watch_until REAL",
+                    "shadow TEXT", "shadow_flag INTEGER"):
             try:
                 self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
             except sqlite3.OperationalError:
@@ -302,6 +303,45 @@ def market_checks(pair):
     return None
 
 
+# ------------------------------------------------- watch-only holder check --
+# Idea from the 8-AI sparring (Dec 2026): skip coins where a few wallets, the creator,
+# or a group of linked wallets (bundles/insiders) hold too much. WATCH-ONLY: it never
+# changes a trade; it only records what it WOULD have said, so /shadow can compare.
+SHADOW_TOP10_PCT = 30.0     # top 10 real holders (pools, lockers and burn wallets left out)
+SHADOW_CREATOR_PCT = 5.0    # creator still holds this much or more
+SHADOW_INSIDER_PCT = 10.0   # linked wallets (bundles / insider networks) hold this much or more
+SHADOW = {}                 # token -> result, filled by check_solana, used by buy()
+BURN_OWNERS = {"1nc1nerator11111111111111111111111111111111", "11111111111111111111111111111111"}
+
+
+def holder_check(full):
+    """Numbers + flags from a RugCheck full report. Returns a dict (watch-only)."""
+    tok = full.get("token") or {}
+    supply = fnum(tok.get("supply"))
+    known = full.get("knownAccounts") or {}
+    skip_owners = set(BURN_OWNERS)
+    for addr, info in known.items():
+        if (info or {}).get("type") not in ("CREATOR", None, ""):
+            skip_owners.add(addr)        # AMM pools, lockers, etc. are not real holders
+    for m in full.get("markets") or []:
+        skip_owners.add(m.get("pubkey"))
+    real = [h for h in (full.get("topHolders") or []) if h.get("owner") not in skip_owners
+            and h.get("address") not in skip_owners]
+    top10 = sum(fnum(h.get("pct")) for h in real[:10])
+    creator = fnum(full.get("creatorBalance")) / supply * 100 if supply else 0.0
+    insider = sum(fnum(n.get("currentHolding")) for n in (full.get("insiderNetworks") or []))
+    insider = insider / supply * 100 if supply else 0.0
+    flags = []
+    if top10 >= SHADOW_TOP10_PCT:
+        flags.append(f"top 10 hold {top10:.0f}%")
+    if creator >= SHADOW_CREATOR_PCT:
+        flags.append(f"creator holds {creator:.0f}%")
+    if insider >= SHADOW_INSIDER_PCT:
+        flags.append(f"linked wallets hold {insider:.0f}%")
+    return {"top10": round(top10, 1), "creator": round(creator, 1), "insider": round(insider, 1),
+            "linked": int(fnum(full.get("graphInsidersDetected"))), "flags": flags}
+
+
 def check_solana(token):
     """RugCheck. Returns (reason_or_None, sell_tax)."""
     s = get_json(f"{RUGCHECK}/v1/tokens/{token}/report/summary")
@@ -327,6 +367,10 @@ def check_solana(token):
             return "creator can print more coins", 0
         if full.get("freezeAuthority"):
             return "creator can freeze wallets", 0
+        try:
+            SHADOW[token] = holder_check(full)
+        except Exception as e:
+            log.warning("holder_check: %s", type(e).__name__)
         # (big-holder risk is already flagged in the summary's risk list,
         #  which knows to ignore the trading pool's own wallet)
     else:
@@ -522,6 +566,12 @@ class PaperTrader:
             " VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, 0, 0, ?, ?)",
             (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, cost,
              sell_tax, price, "ladder" if big else "basic", LADDER_STEPS[0] if big else None, impact))
+        sh = SHADOW.pop(token, None)
+        if sh is not None:
+            self.db.x("UPDATE positions SET shadow=?, shadow_flag=? WHERE id=(SELECT MAX(id) FROM positions WHERE token=?)",
+                      (json.dumps(sh), 1 if sh["flags"] else 0, token))
+        if len(SHADOW) > 500:
+            SHADOW.clear()
         log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
         return sym, cost, big
 
@@ -770,6 +820,57 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
         days = (now_ts() - float(started)) / 86400
         parts.append(f"\nRunning for {days:.1f} days. No real money is used.")
     return "\n".join(parts)
+
+
+def position_pl(p):
+    """Profit/loss of one coin so far (closed = final, open = if sold now)."""
+    if p["status"] != "open":
+        return (p["proceeds_usd"] or 0) - p["cost_usd"]
+    fee = FEE_USD.get(p["chain"], 0.1)
+    left = 1 - (p["sold_frac"] or 0)
+    val = (p["amount"] * left * (p["last_price"] or 0) * (1 - SLIPPAGE_PCT / 100) * (1 - (p["sell_tax"] or 0))
+           * (1 - (p["impact"] or 0)) - fee)
+    return (p["realized"] or 0) + max(val, 0) - p["cost_usd"]
+
+
+def shadow_report(db):
+    """Watch-only test: would skipping 'flagged' Solana coins have helped?"""
+    rows = db.q("SELECT * FROM positions WHERE chain='solana' AND shadow IS NOT NULL")
+    if not rows:
+        return ("🔬 Holder check (watch-only) – no Solana coins bought since it started.\n"
+                "It records, for every Solana coin the bot buys, whether it WOULD have skipped it.")
+    def grp(ps):
+        n = len(ps)
+        pl = sum(position_pl(p) for p in ps)
+        win = sum(1 for p in ps if p["status"] != "open" and close_type(p) == "sold")
+        rug = sum(1 for p in ps if p["status"] == "rugged")
+        lost = sum(1 for p in ps if p["status"] != "open" and close_type(p) == "loss")
+        opn = sum(1 for p in ps if p["status"] == "open")
+        return n, pl, win, lost, rug, opn
+    flagged = [p for p in rows if p["shadow_flag"]]
+    clean = [p for p in rows if not p["shadow_flag"]]
+    def line(title, g):
+        n, pl, win, lost, rug, opn = g
+        return (f"{title}: {n} coins | profit {'+' if pl >= 0 else '-'}${abs(pl):.2f}\n"
+                f"   won {win} | stop-loss {lost} | rugged {rug} | still holding {opn}")
+    reasons = {}
+    for p in flagged:
+        for f in json.loads(p["shadow"]).get("flags", []):
+            k = f.split(" hold")[0]
+            reasons[k] = reasons.get(k, 0) + 1
+    all_pl = sum(position_pl(p) for p in rows)
+    clean_pl = sum(position_pl(p) for p in clean)
+    out = ["🔬 Holder check – WATCH-ONLY test (Solana, PRETEND money)",
+           f"Rule: skip if top 10 hold ≥{SHADOW_TOP10_PCT:.0f}%, creator ≥{SHADOW_CREATOR_PCT:.0f}%, "
+           f"or linked wallets ≥{SHADOW_INSIDER_PCT:.0f}%", "",
+           line("🚩 Coins it WOULD have skipped", grp(flagged)),
+           line("✅ Coins it would have kept", grp(clean)), ""]
+    if reasons:
+        out.append("Why flagged: " + ", ".join(f"{k} ({v})" for k, v in reasons.items()))
+    out += ["", f"Bot as it is now: {'+' if all_pl >= 0 else '-'}${abs(all_pl):.2f}",
+            f"If it had skipped the 🚩 coins: {'+' if clean_pl >= 0 else '-'}${abs(clean_pl):.2f}",
+            "", "Small samples lie – wait for 100+ Solana coins before deciding."]
+    return "\n".join(out)
 
 
 def dips_report(db):
@@ -1026,6 +1127,8 @@ class Telegram:
                             f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}" for w in ws))
                     elif cmd == "/dashboard":
                         self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
+                    elif cmd in ("/shadow", "/holders"):
+                        self.send(shadow_report(db))
                     elif cmd in ("/dips", "/lows"):
                         self.send(dips_report(db))
                     elif cmd == "/open":
@@ -1034,6 +1137,7 @@ class Telegram:
                         self.send("Commands:\n/status – results since start, split by chain\n"
                                   "/report – last 24 hours, split by chain\n/open – coins held now\n"
                                   "/dips – how low coins dipped before winning (to pick the stop-loss)\n"
+                                  "/shadow – watch-only holder check: would skipping risky-holder coins help?\n"
                                   "/wallet – pretend money left in each account\n"
                                   "/dashboard – D1, your private live screen\n"
                                   "/show – D2, the public showcase link\n"
