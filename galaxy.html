@@ -160,7 +160,11 @@ var SFX=(function(){
     buy:function(){if(!on)return;tone(660,0,.09,"square",.06);tone(990,.07,.12,"square",.05)},
     ching:function(){if(!on)return;tone(1760,0,.5,"sine",.16);tone(2637,.04,.6,"sine",.11);tone(3520,.08,.45,"triangle",.06);
       tone(1760,.32,.35,"sine",.08);tone(2637,.36,.4,"sine",.06)},
-    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)}
+    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)},
+    ding:function(){if(!on)return;tone(2093,0,.08,"sine",.035)},
+    whoosh:function(){if(!on)return;[880,740,620,520,440,370].forEach(function(f,i){tone(f,i*.035,.09,"triangle",.05)})},
+    rocket:function(){if(!on)return;[300,420,600,850,1200].forEach(function(f,i){tone(f,i*.05,.12,"sawtooth",.025)})},
+    crack:function(){if(!on)return;tone(140,0,.18,"square",.05);tone(90,.1,.3,"sine",.06)}
   };
 })();
 function soundButton(parent){
@@ -191,9 +195,12 @@ addEventListener("resize",rs);rs();
 var stars=[];for(var i=0;i<460;i++)stars.push({x:Math.random(),y:Math.random(),z:Math.random(),tw:Math.random()*6});
 var state=null,seenS={},seenE={},first=true,shown={},zoom=1,zoomV=0,flash=0,flashC="#fff",slow=1;
 var comets=[],parts=[],rings=[],texts=[],coins=[],holes=[],moons={},pump={},bounceT=0;
+var gates=[],rockets=[],fallers=[],dingT=0,lead=null,crown={x:0,y:0,from:null,t0:0},ringFlash={},ringPrev={},ringInit=false;
+var GATES=["AGE","POOL","RISING","SAFETY","HOLDERS"],GATE_AT=[.22,.34,.46,.58,.70];
 function pumpScale(id){var p=pump[id];if(!p)return 1;var e=(T-p)/1000;if(e>1.6){delete pump[id];return 1}
   return 1+.45*Math.abs(Math.sin(e*Math.PI*2.2))*(1-e/1.6)}
-function planetPos(i,t){var r=S*(.30+i*.135),sp=.00011/(1+i*.55),a=t*sp+i*1.7;return{x:CX+Math.cos(a)*r,y:CY+Math.sin(a)*r*.6,r:r}}
+function orbitR(i){return IDS.length<=2?S*(.44+i*.27):S*(.30+i*.135)}
+function planetPos(i,t){var two=IDS.length<=2,r=orbitR(i),sp=two?.00008:.00011/(1+i*.55),a=two?t*sp+i*Math.PI:t*sp+i*1.7;return{x:CX+Math.cos(a)*r,y:CY+Math.sin(a)*r*.6,r:r}}
 function chainOf(id){return state?state.chains.filter(function(c){return c.id===id})[0]:null}
 function worthOf(id){var c=chainOf(id);return c?c.worth:500}
 function pSize(id){return Math.max(MOB?8:10,Math.min(MOB?22:32,15*Math.sqrt(worthOf(id)/500)))}
@@ -211,7 +218,7 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
   var n1=g.createRadialGradient(W*.2,H*.3,0,W*.2,H*.3,W*.5);n1.addColorStop(0,"rgba(160,107,255,.10)");n1.addColorStop(1,"rgba(0,0,0,0)");g.fillStyle=n1;g.fillRect(0,0,W,H);
   stars.forEach(function(s){var px=((s.x*W+t*.004*(s.z+.2))%W),py=s.y*H,a=.3+.7*Math.abs(Math.sin(t/900+s.tw));g.globalAlpha=a*(.25+s.z*.6);g.fillStyle="#fff";g.fillRect(px,py,s.z*1.7+.4,s.z*1.7+.4)});g.globalAlpha=1;
   g.translate(CX,CY);g.scale(zoom,zoom);g.translate(-CX,-CY);
-  IDS.forEach(function(id,i){var r=S*(.30+i*.135);g.beginPath();g.ellipse(CX,CY,r,r*.6,0,0,6.283);g.strokeStyle=COL[id]+"38";g.lineWidth=1.2;g.stroke()});
+  IDS.forEach(function(id,i){var r=orbitR(i);g.beginPath();g.ellipse(CX,CY,r,r*.6,0,0,6.283);g.strokeStyle=COL[id]+"38";g.lineWidth=1.2;g.stroke()});
   var pl=state?state.total.worth-state.total.start:0,sc=pl>=0?"34,240,138":"255,71,102",sr=S*.12*(1+Math.sin(t/600)*.03+flash*.35);
   for(var k=4;k>0;k--){g.beginPath();g.arc(CX,CY,sr*(1+k*.5),0,6.283);g.fillStyle="rgba("+sc+","+(.045*k/4)+")";g.fill()}
   var sg=g.createRadialGradient(CX,CY,0,CX,CY,sr);sg.addColorStop(0,"#fff");sg.addColorStop(.35,"rgba("+sc+",1)");sg.addColorStop(1,"rgba("+sc+",.15)");
@@ -221,6 +228,7 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
     var hg=g.createRadialGradient(bh.x,bh.y,0,bh.x,bh.y,rr2*2.2);hg.addColorStop(0,"#000");hg.addColorStop(.45,"#000");hg.addColorStop(.6,"rgba(255,47,85,.65)");hg.addColorStop(1,"rgba(255,47,85,0)");
     g.fillStyle=hg;g.beginPath();g.arc(bh.x,bh.y,Math.max(.1,rr2*2.2),0,6.283);g.fill();
     for(var q=0;q<3;q++){var a=Math.random()*6.283,d=rr2*(2+Math.random()*2);parts.push({x:bh.x+Math.cos(a)*d,y:bh.y+Math.sin(a)*d,vx:-Math.cos(a)*1.8+Math.sin(a)*1.2,vy:-Math.sin(a)*1.8-Math.cos(a)*1.2,l:.8,c:"#ff4766",r:1.4})}}
+  drawCoinRings(sr,t);
   var pls=IDS.map(function(id,i){var p=planetPos(i,t);p.id=id;p.i=i;return p}).sort(function(a,b){return a.y-b.y});
   // shooting stars that bounced off: drift and fade in the background, behind the planets
   drawComets(true);
@@ -233,10 +241,11 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
     var w=worthOf(id),d=w-500,fs=MOB?11:13;
     pill(p.x,p.y-rr-(MOB?24:30),NAME[id].toUpperCase(),c,"#05060f",fs);
     pill(p.x,p.y-rr-(MOB?8:10),money(w)+"  "+(d>=0?"▲+":"▼")+money(Math.abs(d)).slice(1),"rgba(5,7,16,.85)",d>=0?"#9ff5c9":"#ff9bb0",fs-1);
-    (state&&state.holding||[]).filter(function(h){return h.chain===id}).forEach(function(h,j){var ma=t/(900+j*120)+j*2.1,mr=rr+12+j*4.5,mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.6,b=Math.min(1,.35+h.x/3);
-      moons[id+h.symbol]={x:mx,y:my};g.beginPath();g.arc(mx,my,2.5+Math.min(4,h.x*1.4),0,6.283);g.fillStyle=h.x>=1?"rgba(159,245,201,"+b+")":"rgba(255,155,176,"+b+")";g.shadowColor=g.fillStyle;g.shadowBlur=10;g.fill();g.shadowBlur=0});
+    var hs=(state&&state.holding||[]).filter(function(h){return h.chain===id});
+    var big=hs.map(function(h,j){return[Math.abs(h.x-1),j]}).sort(function(a,b){return b[0]-a[0]}).slice(0,3).map(function(a){return a[1]});
+    hs.forEach(function(h,j){drawMoon(h,j,hs.length,p,rr,t,big.indexOf(j)>=0)});
     window["P_"+id]=p});
-  updateComets();drawComets(false);
+  updateComets();drawComets(false);drawGates();drawRockets();drawFallers();
   var i2;
   for(i2=rings.length-1;i2>=0;i2--){var rg=rings[i2];rg.r+=rg.v*slow;rg.a*=Math.pow(.95,slow);if(rg.a<.02||rg.r<=1){rings.splice(i2,1);continue}
     g.beginPath();g.ellipse(rg.x,rg.y,rg.r,rg.r*.75,0,0,6.283);g.strokeStyle=rg.c;g.globalAlpha=rg.a;g.lineWidth=3;g.stroke();g.globalAlpha=1}
@@ -250,8 +259,70 @@ function frame(now){requestAnimationFrame(frame);var dt=Math.min(50,now-last);la
   for(i2=texts.length-1;i2>=0;i2--){var tt=texts[i2];tt.y-=.6*slow;tt.l-=.009*slow;if(tt.l<=0){texts.splice(i2,1);continue}
     g.globalAlpha=Math.min(1,tt.l*2);g.font="900 "+tt.sz+"px Inter,system-ui";g.textAlign="center";g.fillStyle=tt.c;g.shadowColor=tt.c;g.shadowBlur=14;g.fillText(tt.s,tt.x,tt.y);g.shadowBlur=0}
   g.globalAlpha=1;g.setTransform(DPR,0,0,DPR,0,0);
+  drawCrown(t);
+  g.setTransform(DPR,0,0,DPR,0,0);drawTug(t);
   if(flash>.01){g.fillStyle=flashC;g.globalAlpha=flash*.35;g.fillRect(0,0,W,H);g.globalAlpha=1;flash*=.92}
 }
+/* ======== idea 5: the 100-coin rings (inner = first account, outer = second) ======== */
+function drawCoinRings(sr,t){var sv=state&&state.survivor;if(!sv||!sv.ring)return;
+  IDS.forEach(function(id,k){var codes=sv.ring[id]||[],n=sv.target||100,R=sr*(1.85+k*.42),dot=MOB?1.6:2.1;
+    for(var i=0;i<n;i++){var a=-Math.PI/2+i/n*6.283+t/90000,x=CX+Math.cos(a)*R,y=CY+Math.sin(a)*R*.6,c=codes[i],key=id+i;
+      if(c&&ringPrev[key]!==c){if(ringInit)ringFlash[key]=T;ringPrev[key]=c}
+      var pulse=ringFlash[key]?Math.max(0,1-(T-ringFlash[key])/1500):0,rad=dot*(1+pulse*1.6);
+      g.beginPath();g.arc(x,y,rad,0,6.283);
+      g.fillStyle=!c?"rgba(255,255,255,.10)":c==="w"?"#22f08a":c==="l"?"#ff8aa0":c==="r"?"#000":"rgba(220,228,255,.75)";
+      if(c){g.shadowColor=c==="w"?"#22f08a":c==="r"?"#ff2f55":COL[id];g.shadowBlur=6+pulse*14}g.fill();g.shadowBlur=0;
+      if(c==="r"){g.strokeStyle="#ff4766";g.lineWidth=1;g.stroke()}
+}
+    g.font="800 "+(MOB?8:9)+"px Inter,system-ui";g.fillStyle=COL[id];g.textAlign="center";g.fillText(NAME[id].slice(-1),CX,CY-R*.6-4)});ringInit=true}
+/* ======== idea 2 + 3: held coins as live moons ======== */
+function drawMoon(h,j,n,p,rr,t,label){var id=h.chain,ma=t/(1400+j*160)+j*6.283/Math.max(1,n),mr=rr+16+(j%3)*7,
+    mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.6,up=h.x>=1,sz=Math.max(2.5,Math.min(9,3+(h.x-1)*6+2));
+  moons[id+h.symbol]={x:mx,y:my};
+  var c=up?"#7dffc0":"#ff8aa0";g.beginPath();g.arc(mx,my,sz,0,6.283);g.fillStyle=c;g.shadowColor=c;g.shadowBlur=up?14:8;g.fill();g.shadowBlur=0;
+  // 72-hour timer ring
+  var age=Math.max(0,Date.now()/1000-(h.since||0)),fr=Math.min(1,age/259200);
+  g.beginPath();g.arc(mx,my,sz+3.5,-Math.PI/2,-Math.PI/2+fr*6.283);g.strokeStyle=fr>.83?"#ffb547":"rgba(255,255,255,.55)";g.lineWidth=1.6;g.stroke();
+  // Solana B after its first sale: dashed ring = room left before the trailing stop sells it
+  if(h.tier==="survB"&&h.sold>0&&h.peak>0){var stopx=h.peak*.8,room=Math.max(0,Math.min(1,(h.x-stopx)/(h.peak*.2)));
+    g.setLineDash([2,3]);g.beginPath();g.arc(mx,my,sz+5+room*9,0,6.283);g.strokeStyle="rgba(255,181,71,.8)";g.lineWidth=1.2;g.stroke();g.setLineDash([])}
+  if(label){g.font="700 "+(MOB?8:10)+"px Inter,system-ui";g.textAlign="left";g.fillStyle=up?"#bfffe0":"#ffc0cc";g.shadowColor="#000";g.shadowBlur=4;
+    g.fillText("$"+String(h.symbol).slice(0,8)+" "+h.x.toFixed(2)+"×",mx+sz+6,my+3);g.shadowBlur=0}}
+/* sold at a profit: the moon blasts off like a rocket */
+function drawRockets(){for(var i=rockets.length-1;i>=0;i--){var k=rockets[i];k.vy-=.12*slow;k.x+=k.vx*slow;k.y+=k.vy*slow;k.l-=.006*slow;
+    for(var q=0;q<3;q++)parts.push({x:k.x,y:k.y+4,vx:(Math.random()-.5)*1.2,vy:1.5+Math.random()*2,l:.7,c:q?"#ffb547":"#fff",r:1.2+Math.random()*1.8});
+    if(k.y<-40||k.l<=0){rockets.splice(i,1);continue}
+    g.save();g.translate(k.x,k.y);g.rotate(Math.atan2(k.vy,k.vx)+Math.PI/2);g.fillStyle="#e8f0ff";g.beginPath();g.moveTo(0,-9);g.lineTo(4,4);g.lineTo(-4,4);g.closePath();g.fill();
+    g.fillStyle="#22f08a";g.fillRect(-4,4,8,3);g.restore();g.font="800 12px Inter,system-ui";g.textAlign="center";g.fillStyle="#9ff5c9";g.fillText("$"+k.sym,k.x,k.y+22)}}
+/* stop-loss or rug: the moon cracks and falls into the sun */
+function drawFallers(){for(var i=fallers.length-1;i>=0;i--){var f=fallers[i];f.p=Math.min(1,f.p+.012*slow);var e=f.p*f.p;
+    var x=f.x+(CX-f.x)*e,y=f.y+(CY-f.y)*e,s=Math.max(.5,5*(1-f.p*.8));
+    g.beginPath();g.arc(x,y,s,0,6.283);g.fillStyle=f.rug?"#ff2f55":"#ff8aa0";g.shadowColor="#ff2f55";g.shadowBlur=10;g.fill();g.shadowBlur=0;
+    g.strokeStyle="#1a0006";g.lineWidth=1;g.beginPath();g.moveTo(x-s,y-s*.3);g.lineTo(x,y+s*.2);g.lineTo(x+s*.7,y-s*.6);g.stroke();
+    if(f.p>=1){boom(CX,CY,"#ff4766",24,2.5);rings.push({x:CX,y:CY,r:8,v:2,a:.8,c:"#ff4766"});fallers.splice(i,1)}}}
+/* ======== idea 1: the 5 filter gates ======== */
+function drawGates(){for(var i=gates.length-1;i>=0;i--){var q=gates[i],age=(T-q.t)/1000,life=q.ok?1.3:2.4;if(age>life){gates.splice(i,1);continue}
+    var a=Math.max(0,1-age/life),c=q.ok?"#22f08a":"#ff4766",R=MOB?11:15;g.globalAlpha=a;
+    g.beginPath();g.arc(q.x,q.y,R,q.ang-1.1,q.ang+1.1);g.arc(q.x,q.y,R,q.ang+Math.PI-1.1,q.ang+Math.PI+1.1);g.strokeStyle=c;g.lineWidth=3;g.shadowColor=c;g.shadowBlur=14;g.stroke();g.shadowBlur=0;
+    g.font="800 "+(MOB?8:9)+"px Inter,system-ui";g.textAlign="center";g.fillStyle=c;g.fillText((q.ok?"✓ ":"✕ ")+q.lab,q.x,q.y-R-5);g.globalAlpha=1}}
+/* ======== idea 4: Solana A vs Solana B tug-of-war ======== */
+function pctOf(id){var sv=state&&state.survivor;return sv&&sv.accounts&&sv.accounts[id]?sv.accounts[id].pct:0}
+function drawTug(t){var sv=state&&state.survivor;if(!sv||IDS.length<2)return;var A=IDS[0],B=IDS[1],pa=pctOf(A),pb=pctOf(B);
+  var w=MOB?Math.min(W*.86,330):Math.min(W*.34,430),x0=(MOB?W/2:CX)-w/2,y=MOB?H*.9:44,diff=pa-pb,off=Math.max(-1,Math.min(1,diff/10)),kx=x0+w/2-off*w/2;
+  var lab=Math.abs(diff)<.05?"neck and neck":(diff>0?NAME[A]:NAME[B])+" leads by "+Math.abs(diff).toFixed(1)+" pts";
+  g.font="800 "+(MOB?10:12)+"px Inter,system-ui";g.textAlign="left";g.fillStyle=COL[A];g.fillText(NAME[A].toUpperCase()+" "+(pa>=0?"+":"")+pa.toFixed(1)+"%",x0,y-10);
+  g.textAlign="right";g.fillStyle=COL[B];g.fillText((pb>=0?"+":"")+pb.toFixed(1)+"% "+NAME[B].toUpperCase(),x0+w,y-10);
+  g.lineWidth=4;for(var s=0;s<2;s++){g.beginPath();var xa=s?kx:x0,xb=s?x0+w:kx;for(var k=0;k<=24;k++){var xx=xa+(xb-xa)*k/24,yy=y+Math.sin(k*.9+t/180)*1.6*(1-Math.abs(k-12)/12);k?g.lineTo(xx,yy):g.moveTo(xx,yy)}
+    g.strokeStyle=s?COL[B]:COL[A];g.shadowColor=g.strokeStyle;g.shadowBlur=10;g.stroke()}g.shadowBlur=0;
+  g.beginPath();g.moveTo(x0+w/2,y-7);g.lineTo(x0+w/2,y+7);g.strokeStyle="rgba(255,255,255,.35)";g.lineWidth=1;g.stroke();
+  g.beginPath();g.arc(kx,y,7,0,6.283);g.fillStyle="#fff";g.shadowColor="#fff";g.shadowBlur=16;g.fill();g.shadowBlur=0;
+  g.font="600 "+(MOB?9:11)+"px Inter,system-ui";g.textAlign="center";g.fillStyle="#c9d1f0";g.fillText(lab,x0+w/2,y+20);
+  var now=Math.abs(diff)<.05?lead:(diff>0?A:B);
+  if(now&&now!==lead){if(lead){banner("LEAD CHANGE!",NAME[now]+" takes the lead",COL[now]);SFX.whoosh();crown.from=lead;crown.t0=T;flash=.6;flashC=COL[now]}lead=now}}
+function drawCrown(t){if(!lead||!state||!state.survivor)return;var P=window["P_"+lead];if(!P)return;var rr=pSize(lead),tx=P.x,ty=P.y-rr-(MOB?44:52);
+  var q=crown.from?Math.min(1,(T-crown.t0)/1100):1,F=crown.from&&window["P_"+crown.from],x=tx,y=ty;
+  if(F&&q<1){var fx=F.x,fy=F.y-pSize(crown.from)-(MOB?44:52);x=fx+(tx-fx)*q;y=fy+(ty-fy)*q-Math.sin(q*Math.PI)*90}else crown.from=null;
+  g.font=(MOB?18:22)+"px serif";g.textAlign="center";g.fillText("👑",x,y+Math.sin(t/400)*2)}
 requestAnimationFrame(frame);
 /* ---- shooting stars: each one is a new coin heading for its chain's planet ---- */
 function updateComets(){
@@ -263,6 +334,13 @@ function updateComets(){
     if(cm.state==="fly"){var rr=pSize(cm.chain),dx=P.x-cm.x,dy=P.y-cm.y,d=Math.hypot(dx,dy)||1,
         sp=Math.max(2,Math.min(5.5,d*.0225))*slow*(cm.age>420?2.5:1);   // never miss: speed up if it takes too long
       cm.vx+=(dx/d*sp-cm.vx)*.12;cm.vy+=(dy/d*sp-cm.vy)*.12;cm.x+=cm.vx;cm.y+=cm.vy;
+      if(cm.d0===undefined)cm.d0=d;
+      if(cm.gate!==undefined&&cm.gi<5&&1-d/cm.d0>=GATE_AT[cm.gi]){var labs=state&&state.survivor&&state.survivor.gates||GATES,ang=Math.atan2(cm.vy,cm.vx)+Math.PI/2;
+        if(cm.gi===cm.gate){gates.push({x:cm.x,y:cm.y,ang:ang,lab:labs[cm.gi],ok:false,t:T});   /* failed this gate: knocked back */
+          var bx=-cm.vx,by=-cm.vy,tw2=(Math.random()-.5)*1.6;cm.vx=(bx*Math.cos(tw2)-by*Math.sin(tw2))*.7;cm.vy=(bx*Math.sin(tw2)+by*Math.cos(tw2))*.7;
+          cm.state="bounce";cm.a=1;cm.bt=T;boom(cm.x,cm.y,"#ff4766",12,2.2);cm.reason="✕ "+(WHY[cm.why]||cm.why);
+          if(T-bounceT>900){SFX.bonk();bounceT=T}continue}
+        gates.push({x:cm.x,y:cm.y,ang:ang,lab:labs[cm.gi],ok:true,t:T});if(T-dingT>120){SFX.ding();dingT=T}cm.gi++}
       if(d<rr+6){var c=COL[cm.chain];
         if(cm.ok){pump[cm.chain]=T;boom(P.x,P.y,c,40,3.5);boom(P.x,P.y,"#fff",16,2.5);rings.push({x:P.x,y:P.y,r:rr,v:3,a:1,c:c});
           rings.push({x:P.x,y:P.y,r:rr,v:5,a:.8,c:"#ffd23f"});txt(P.x,P.y-rr-46,"✓ BUY $"+cm.sym,"#ffd23f",MOB?14:17);SFX.ching();comets.splice(i,1)}
@@ -328,6 +406,10 @@ function openChain(id){
 setTimeout(function(){var h=document.getElementById("hint");if(h)h.style.display="none"},20000);
 function cardFlash(id){var c=document.getElementById("cd-"+id);if(c){c.classList.add("flash");setTimeout(function(){c.classList.remove("flash")},1400)}}
 function onEvent(e){var m=moons[e.chain+e.symbol],p=window["P_"+e.chain]||{x:CX,y:CY},x=m?m.x:p.x,y=m?m.y:p.y;cardFlash(e.chain);
+  if(/72h/.test(e.note||"")){var gain=e.usd-(e.cost||0);rings.push({x:x,y:y,r:4,v:3,a:1,c:"#ffb547"});rings.push({x:x,y:y,r:4,v:5,a:.7,c:"#fff"});
+    boom(x,y,"#ffb547",30,3);txt(x,y-16,"⏱ 72h "+(gain>=0?"+":"−")+money(Math.abs(gain)).slice(1),gain>=0?"#9ff5c9":"#ff9bb0",MOB?13:16);SFX.ding();return}
+  if(e.type==="sold"&&!/^50%|^25%/.test(e.note||"")&&m){rockets.push({x:x,y:y,vx:(Math.random()-.5)*1.5,vy:-1,l:1,sym:e.symbol});SFX.rocket()}
+  if((e.type==="loss"||e.type==="rugged")&&m){fallers.push({x:x,y:y,p:0,rug:e.type==="rugged"});SFX.crack()}
   if(e.type==="sold"){var full=!/^50%|^25%/.test(e.note||"");
     boom(x,y,"#22f08a",full?140:70,full?7:5);boom(x,y,"#ffd23f",full?90:40,6);boom(x,y,"#fff",40,8);
     for(var k=0;k<(full?6:3);k++)rings.push({x:x,y:y,r:6,v:4+k*2.5,a:1,c:k%2?"#ffd23f":"#22f08a"});
@@ -363,7 +445,7 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;document.getElementB
       ' · '+sv.buys+' / '+sv.target+' coins</div><div class="s">A (old exits) '+pc(A.pct)+' &nbsp;·&nbsp; B (new exits) '+pc(B.pct)+
       '<br>Pass mark: +'+sv.pass_pct+'% · '+(sv.buying?'buying':'🏁 buying ended')+'</div>'}else sb.style.display="none";
   var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-10);
-  ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),name:String(s.name||"").slice(0,22),chain:s.chain,ok:s.ok,why:s.why,state:"fly",
+  ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),name:String(s.name||"").slice(0,22),chain:s.chain,ok:s.ok,why:s.why,state:"fly",gate:s.gate,gi:0,
     x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,vx:-Math.cos(a)*1.5+(Math.random()-.5)*2,vy:-Math.sin(a)*1.5+(Math.random()-.5)*2,t:-i*60,hist:[]})});
   var evs=(d.events||[]).slice().reverse(),fr=[];evs.forEach(function(e){var k=e.chain+e.type+e.symbol+e.t;if(!seenE[k]){seenE[k]=1;fr.push(e)}});
   if(!first)fr.forEach(function(e,i){setTimeout(function(){onEvent(e)},i*2200)});

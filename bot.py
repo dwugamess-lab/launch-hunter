@@ -1237,6 +1237,25 @@ def close_type(p):
     return p["status"]
 
 
+SURV_GATES = ["AGE", "POOL", "RISING", "SAFETY", "HOLDERS"]
+
+
+def survivor_gate(reason):
+    """Which of the 5 gates a coin failed at (0-4), or 5 = passed every gate."""
+    r = (reason or "").lower()
+    if r in ("", "bought") or r.startswith("limit"):
+        return 5
+    if "24h" in r and ("younger" in r or "older" in r) or "launch time" in r or "72h" in r:
+        return 0
+    if "pool" in r or "trading smaller" in r:
+        return 1
+    if "rising" in r or "price 24h" in r or "3x" in r:
+        return 2
+    if "holder" in r:
+        return 4
+    return 3
+
+
 def survivor_card(db):
     """Small public-safe summary of the survivor test for the dashboards."""
     st = survivor_status(db)
@@ -1249,7 +1268,19 @@ def survivor_card(db):
         accts[acct] = {"pl": round(total, 2), "pct": round(total / START_WALLET_USD * 100, 1),
                        "no_best": round(total - max(pls), 2) if pls else 0.0,
                        "rug_pct": round(rugs / len(ps) * 100, 1) if ps else 0.0, "coins": len(ps)}
-    return {"day": round(st["days"], 1), "limit_days": st["limit_days"], "buys": st["buys"],
+    ring = {}
+    for acct in SURV_CHAINS:
+        codes = []
+        for p in db.q("SELECT * FROM positions WHERE chain=? ORDER BY opened_at", (acct,)):
+            if p["status"] == "open":
+                codes.append("h")
+            elif p["status"] == "rugged":
+                codes.append("r")
+            else:
+                codes.append("w" if close_type(p) == "sold" else "l")
+        ring[acct] = codes
+    return {"ring": ring, "gates": SURV_GATES,
+            "day": round(st["days"], 1), "limit_days": st["limit_days"], "buys": st["buys"],
             "target": SURV_TARGET_BUYS, "buying": st["buying"], "qualified": st["qualified"],
             "today": st["today"], "max_day": SURV_MAX_BUYS_DAY, "accounts": accts,
             "pass_pct": SURV_PASS_PCT, "max_rug_pct": SURV_MAX_RUG_PCT}
@@ -1276,7 +1307,8 @@ def dashboard_data(db):
     for p in db.q("SELECT * FROM positions WHERE status='open' ORDER BY opened_at DESC LIMIT 60"):
         x = (p["last_price"] or 0) / p["entry_price"] if p["entry_price"] else 0
         holding.append({"chain": p["chain"], "symbol": p["symbol"], "x": round(x, 3),
-                        "peak": round(p["peak_x"] or 0, 3), "since": p["opened_at"]})
+                        "peak": round(p["peak_x"] or 0, 3), "since": p["opened_at"],
+                        "sold": round(p["sold_frac"] or 0, 2), "tier": p["tier"]})
     return {"now": now_ts(), "started": fnum(db.get("started_at")), "chains": ws,
             "buy_usd": BUY_USD, "take_profit_x": TAKE_PROFIT_X,
             "total": {"start": START_WALLET_USD * len(ws),
@@ -1323,7 +1355,8 @@ def public_data(db):
             ok = r["reason"] == "BOUGHT"
             why = "" if ok else (r["reason"] or "").replace("holder check: ", "")[:34]
             for ch in (SURV_CHAINS if ok else [SURV_CHAINS[sum(map(ord, r["token"] or "")) % 2]]):
-                scans.append({"chain": ch, "symbol": r["symbol"], "name": "", "ok": ok, "why": why, "t": r["t"]})
+                scans.append({"chain": ch, "symbol": r["symbol"], "name": "", "ok": ok, "why": why, "t": r["t"],
+                              "gate": survivor_gate(r["reason"])})
         d["scans"] = scans
     d["agents"] = groups
     d["simulated"] = True

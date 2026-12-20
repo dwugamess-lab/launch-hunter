@@ -21,7 +21,11 @@ var SFX=(function(){
     buy:function(){if(!on)return;tone(660,0,.09,"square",.06);tone(990,.07,.12,"square",.05)},
     ching:function(){if(!on)return;tone(1760,0,.5,"sine",.16);tone(2637,.04,.6,"sine",.11);tone(3520,.08,.45,"triangle",.06);
       tone(1760,.32,.35,"sine",.08);tone(2637,.36,.4,"sine",.06)},
-    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)}
+    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)},
+    ding:function(){if(!on)return;tone(2093,0,.08,"sine",.035)},
+    whoosh:function(){if(!on)return;[880,740,620,520,440,370].forEach(function(f,i){tone(f,i*.035,.09,"triangle",.05)})},
+    rocket:function(){if(!on)return;[300,420,600,850,1200].forEach(function(f,i){tone(f,i*.05,.12,"sawtooth",.025)})},
+    crack:function(){if(!on)return;tone(140,0,.18,"square",.05);tone(90,.1,.3,"sine",.06)}
   };
 })();
 function soundButton(parent){
