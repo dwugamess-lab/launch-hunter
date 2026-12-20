@@ -249,10 +249,8 @@ function updateComets(){
       cm.vx+=(dx/d*sp-cm.vx)*.12;cm.vy+=(dy/d*sp-cm.vy)*.12;cm.x+=cm.vx;cm.y+=cm.vy;
       if(cm.d0===undefined)cm.d0=d;
       if(cm.gate!==undefined&&cm.gi<5&&1-d/cm.d0>=GATE_AT[cm.gi]){var labs=state&&state.survivor&&state.survivor.gates||GATES,ang=Math.atan2(cm.vy,cm.vx)+Math.PI/2;
-        if(cm.gi===cm.gate){gates.push({x:cm.x,y:cm.y,ang:ang,lab:labs[cm.gi],ok:false,t:T});   /* failed this gate: knocked back */
-          var bx=-cm.vx,by=-cm.vy,tw2=(Math.random()-.5)*1.6;cm.vx=(bx*Math.cos(tw2)-by*Math.sin(tw2))*.7;cm.vy=(bx*Math.sin(tw2)+by*Math.cos(tw2))*.7;
-          cm.state="bounce";cm.a=1;cm.bt=T;boom(cm.x,cm.y,"#ff4766",12,2.2);cm.reason="✕ "+(WHY[cm.why]||cm.why);
-          if(T-bounceT>900){SFX.bonk();bounceT=T}continue}
+        if(cm.gi===cm.gate){gates.push({x:cm.x,y:cm.y,ang:ang,lab:labs[cm.gi],ok:false,t:T});   /* failed this gate: red flash, but it still flies on and bounces off the planet */
+          boom(cm.x,cm.y,"#ff4766",8,1.6);cm.gi=5;continue}
         gates.push({x:cm.x,y:cm.y,ang:ang,lab:labs[cm.gi],ok:true,t:T});if(T-dingT>120){SFX.ding();dingT=T}cm.gi++}
       if(d<rr+6){var c=COL[cm.chain];
         if(cm.ok){pump[cm.chain]=T;boom(P.x,P.y,c,40,3.5);boom(P.x,P.y,"#fff",16,2.5);rings.push({x:P.x,y:P.y,r:rr,v:3,a:1,c:c});
