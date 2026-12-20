@@ -82,9 +82,9 @@
   <div><div class="brand"><div class="logo" id="logo"></div><div class="bname" id="bname"></div></div>
     <div><span class="sim">SIMULATED · PRETEND MONEY</span><span class="st" id="st">connecting…</span></div>
     <div id="sfx"></div></div>
-  <div class="bal"><div class="lbl">PRETEND BALANCE · 5 ACCOUNTS</div><div class="big mono" id="bal">$0.00</div><div class="pct" id="pct"></div></div>
+  <div class="bal"><div class="lbl" id="ballbl">PRETEND BALANCE · 5 ACCOUNTS</div><div class="big mono" id="bal">$0.00</div><div class="pct" id="pct"></div></div>
 </div>
-<div class="side" id="side"><div class="best" id="best"><div class="k">⭐ TODAY'S BEST COIN</div><div class="v" id="bestv">–</div><div class="s" id="bests">waiting for a winner…</div></div></div>
+<div class="side" id="side"><div class="best" id="best"><div class="k">⭐ TODAY'S BEST COIN</div><div class="v" id="bestv">–</div><div class="s" id="bests">waiting for a winner…</div></div><div class="best" id="survbox" style="display:none"></div></div>
 <div class="stats"><div>SCANNED<b class="mono" id="s1">0</b></div><div>PASSED<b class="mono" id="s2">0</b></div><div>WINS<b class="mono" id="s3" style="color:#22f08a">0</b></div><div>RUGS<b class="mono" id="s4" style="color:#ff4766">0</b></div></div>
 <div class="banner" id="ban"></div>
 <div class="foot">Pretend money only · not financial advice</div>
@@ -251,7 +251,7 @@ function onEvent(e){var m=moons[e.chain+e.symbol],p=window["P_"+e.chain]||{x:CX,
     document.body.animate([{transform:"translate(0,0)"},{transform:"translate(-6px,3px)"},{transform:"translate(6px,-3px)"},{transform:"translate(0,0)"}],{duration:300});
     banner("RUG PULL","$"+e.symbol+" · "+NAME[e.chain],"#ff4766")}
   else{rings.push({x:p.x,y:p.y,r:5,v:2.4,a:.9,c:COL[e.chain]})}}
-function render(d){state=d;var t=d.total,pl=t.worth-t.start;
+function render(d){state=d;var t=d.total,pl=t.worth-t.start;document.getElementById("ballbl").textContent="PRETEND BALANCE · "+d.chains.length+" ACCOUNTS";
   roll(document.getElementById("bal"),"b",t.worth,money);document.getElementById("bal").classList.toggle("neg",pl<0);
   var pe=document.getElementById("pct");pe.textContent=(pl>=0?"▲ +":"▼ ")+(pl/t.start*100).toFixed(2)+"%  from "+money(t.start);pe.style.color=pl>=0?"#22f08a":"#ff4766";
   var sc=0,pa=0,so=0,ru=0;d.chains.forEach(function(c){sc+=c.checked;pa+=c.bought;so+=c.sold;ru+=c.rugged});
@@ -267,6 +267,12 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;
     if(dy){el.style.transition="none";el.style.transform="translateY("+dy+"px)";void el.offsetWidth;el.style.transition="";el.style.transform=""}});
   var b=bestToday(d);if(b){document.getElementById("bestv").innerHTML='$'+String(b.symbol).replace(/</g,"")+' <span style="color:#22f08a">'+b.x.toFixed(1)+'×</span>';
     document.getElementById("bests").textContent=NAME[b.chain]+" · "+(b.how==="sold"?"sold at this price":"highest price reached")}
+  var sv=d.survivor,sb=document.getElementById("survbox");
+  if(sv){sb.style.display="";var A=sv.accounts.surv_a||{},B=sv.accounts.surv_b||{};
+    function pc(v){return '<b style="color:'+(v>=0?"#22f08a":"#ff4766")+'">'+(v>=0?"+":"")+(v||0).toFixed(1)+'%</b>'}
+    sb.innerHTML='<div class="k">🧪 SURVIVOR TEST</div><div class="v" style="font-size:15px">Day '+sv.day.toFixed(1)+' / '+sv.limit_days+
+      ' · '+sv.buys+' / '+sv.target+' coins</div><div class="s">A (old exits) '+pc(A.pct)+' &nbsp;·&nbsp; B (new exits) '+pc(B.pct)+
+      '<br>Pass mark: +'+sv.pass_pct+'% · '+(sv.buying?'buying':'🏁 buying ended')+'</div>'}else sb.style.display="none";
   var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-10);
   ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),name:String(s.name||"").slice(0,22),chain:s.chain,ok:s.ok,why:s.why,state:"fly",
     x:CX+Math.cos(a)*R,y:CY+Math.sin(a)*R,vx:-Math.cos(a)*1.5+(Math.random()-.5)*2,vy:-Math.sin(a)*1.5+(Math.random()-.5)*2,t:-i*60,hist:[]})});

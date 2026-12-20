@@ -99,7 +99,17 @@ FEE_USD = {
     "polygon": env("FEE_USD_POLYGON", 0.03, float),
     "ton": env("FEE_USD_TON", 0.25, float),
 }
-CHAIN_NAMES = {"solana": "Solana", "bsc": "BNB", "base": "Base", "polygon": "Polygon", "ton": "TON"}
+CHAIN_NAMES = {"solana": "Solana", "bsc": "BNB", "base": "Base", "polygon": "Polygon", "ton": "TON",
+               "surv_a": "Account A", "surv_b": "Account B"}
+# Survivor test (agreed by the 8-AI sparring, 20 Dec 2026): two pretend accounts that trade the
+# SAME Solana coins. They are stored as two "chains" so every report and dashboard just works.
+SURV_CHAINS = ["surv_a", "surv_b"]
+API_CHAIN = {"surv_a": "solana", "surv_b": "solana"}   # which real blockchain an account trades on
+FEE_USD["surv_a"] = FEE_USD["surv_b"] = FEE_USD["solana"]
+
+
+def api_chain(c):
+    return API_CHAIN.get(c, c)
 GOPLUS_CHAIN_ID = {"base": "8453", "bsc": "56", "polygon": "137"}
 EVM_CHAINS = set(GOPLUS_CHAIN_ID)
 
@@ -187,12 +197,14 @@ class DB:
             CREATE TABLE IF NOT EXISTS history(t REAL, chain TEXT, cash REAL, worth REAL);
             CREATE TABLE IF NOT EXISTS fills(t REAL, pos_id INTEGER, chain TEXT, symbol TEXT,
                 frac REAL, usd REAL, x REAL, note TEXT);
+            CREATE TABLE IF NOT EXISTS candidates(t REAL, token TEXT, symbol TEXT, age_h REAL,
+                liq REAL, vol24 REAL, h6 REAL, h24 REAL, rank REAL, reason TEXT);
             """
         )
         for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
                     "realized REAL DEFAULT 0", "next_x REAL", "impact REAL DEFAULT 0",
                     "low_x REAL", "after_peak REAL", "watch_until REAL",
-                    "shadow TEXT", "shadow_flag INTEGER"):
+                    "shadow TEXT", "shadow_flag INTEGER", "min_x REAL"):
             try:
                 self.conn.execute("ALTER TABLE positions ADD COLUMN " + col)
             except sqlite3.OperationalError:
@@ -264,6 +276,7 @@ def discover(chains):
 
 def best_pairs(chain, tokens):
     """DexScreener: biggest-liquidity pool for each token. {token: pair_dict}"""
+    chain = api_chain(chain)
     out = {}
     tokens = list(tokens)
     for i in range(0, len(tokens), 30):
@@ -549,11 +562,12 @@ class PaperTrader:
     def is_big(pair):
         return LADDER_ON and fnum((pair.get("liquidity") or {}).get("usd")) >= BIG_POOL_USD
 
-    def buy(self, chain, token, pair, sell_tax):
+    def buy(self, chain, token, pair, sell_tax, cost=None, tier=None):
         price = fnum(pair.get("priceUsd"))
         fee = FEE_USD.get(chain, 0.1)
-        big = self.is_big(pair)
-        cost = BIG_BUY_USD if big else BUY_USD
+        big = self.is_big(pair) and tier is None
+        if cost is None:
+            cost = BIG_BUY_USD if big else BUY_USD
         # price impact: in a small pool our own buy pushes the price up (and our sell pushes it down)
         liq = fnum((pair.get("liquidity") or {}).get("usd"))
         impact = min(0.5, cost / (liq / 2)) if liq > 0 else 0.5
@@ -565,11 +579,11 @@ class PaperTrader:
             " cost_usd, sell_tax, status, last_price, tier, sold_frac, realized, next_x, impact)"
             " VALUES(?,?,?,?,?,?,?,?,?, 'open', ?, ?, 0, 0, ?, ?)",
             (chain, token, sym, pair.get("pairAddress"), now_ts(), fill, amount, cost,
-             sell_tax, price, "ladder" if big else "basic", LADDER_STEPS[0] if big else None, impact))
+             sell_tax, price, tier or ("ladder" if big else "basic"), LADDER_STEPS[0] if big else None, impact))
         sh = SHADOW.pop(token, None)
         if sh is not None:
-            self.db.x("UPDATE positions SET shadow=?, shadow_flag=? WHERE id=(SELECT MAX(id) FROM positions WHERE token=?)",
-                      (json.dumps(sh), 1 if sh["flags"] else 0, token))
+            self.db.x("UPDATE positions SET shadow=?, shadow_flag=? WHERE id=(SELECT MAX(id) FROM positions WHERE token=? AND chain=?)",
+                      (json.dumps(sh), 1 if sh["flags"] else 0, token, chain))
         if len(SHADOW) > 500:
             SHADOW.clear()
         log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
@@ -605,11 +619,15 @@ class PaperTrader:
                 x = price / p["entry_price"] if p["entry_price"] else 0
                 # low_x = lowest point BEFORE the coin first reached the first sell step (e.g. 2.1x)
                 self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?),"
-                          " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END"
-                          " WHERE id=?", (price, x, SMALL_STEPS[0], x, p["id"]))
+                          " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END,"
+                          " min_x=MIN(COALESCE(min_x,1), ?) WHERE id=?", (price, x, SMALL_STEPS[0], x, x, p["id"]))
                 realized = p["realized"] or 0
-                if liq < min(RUG_LIQUIDITY_USD, MIN_LIQUIDITY_USD * 0.5) or x <= RUG_DROP_X:
+                surv = p["tier"] in ("survA", "survB")
+                rug_liq = SURV_RUG_LIQ_USD if surv else min(RUG_LIQUIDITY_USD, MIN_LIQUIDITY_USD * 0.5)
+                if liq < rug_liq or x <= RUG_DROP_X:
                     self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
+                elif surv:
+                    self.survivor_exit(p, price, x, notify)
                 else:
                     self.ladder(p, price, x, notify)
 
@@ -657,11 +675,42 @@ class PaperTrader:
         log.info("SELL ALL: %d coins, $%.2f back", n, back)
         return n, back
 
-    def ladder(self, p, price, x, notify):
+    def survivor_exit(self, p, price, x, notify):
+        """Survivor test exits. A = old plan (2.1x/3x/4x, stop 0.6x). B = 50% at 1.5x, then trail the
+        rest 20% below its peak, stop 0.8x. Both sell everything after 72 hours."""
+        name = CHAIN_NAMES.get(p["chain"], p["chain"])
+        sold, realized = p["sold_frac"] or 0, p["realized"] or 0
+        if now_ts() - p["opened_at"] >= SURV_MAX_HOLD_H * 3600:
+            final = self.value_now(p, price)
+            self.close(p, price, realized + final, "sold", f"72h time exit {x:.2f}x", notify)
+            return
+        if p["tier"] == "survA":
+            return self.ladder(p, price, x, notify, steps=SURV_A_STEPS, stop=SURV_A_STOP)
+        peak = max(p["peak_x"] or 1, x)
+        if sold == 0:
+            if x <= SURV_B_STOP:
+                final = self.value_now(p, price)
+                self.close(p, price, realized + final, "sold", f"stop-loss {x:.2f}x", notify)
+                return
+            if x >= SURV_B_HALF:
+                got = self.value_now(p, price, 0.5)
+                self.db.x("INSERT INTO fills(t, pos_id, chain, symbol, frac, usd, x, note) VALUES(?,?,?,?,?,?,?,?)",
+                          (now_ts(), p["id"], p["chain"], p["symbol"], 0.5, got, x, f"50% at {x:.2f}x"))
+                self.db.x("UPDATE positions SET sold_frac=0.5, realized=? WHERE id=?", (realized + got, p["id"]))
+                notify(f"💰 {name}: sold 50% of {p['symbol']} at {x:.2f}x → +${got:.2f}; the rest now follows the price (pretend money)")
+            return
+        if x <= peak * (1 - SURV_B_TRAIL):
+            final = self.value_now(p, price)
+            self.close(p, price, realized + final, "sold", f"trailing stop {x:.2f}x (peak {peak:.2f}x)", notify)
+
+    def ladder(self, p, price, x, notify, steps=None, stop=None):
         """Big pools: 50% at 2.1x, 25% of what is left at each +1x, all at 10x, rest out if price halves.
         Small pools: 50% at 2.1x, the rest at 3x."""
         big = p["tier"] == "ladder"
-        steps = LADDER_STEPS if big else SMALL_STEPS
+        if steps is None:
+            steps = LADDER_STEPS if big else SMALL_STEPS
+        if stop is None:
+            stop = STOP_LOSS_X
         sold, realized, nxt = p["sold_frac"] or 0, p["realized"] or 0, p["next_x"] or steps[0]
         if sold == 0:
             nxt = steps[0]                       # follow the current "half" setting
@@ -669,7 +718,7 @@ class PaperTrader:
             later = [v for v in steps[1:] if v >= nxt - 1e-9]
             nxt = later[0] if later else steps[-1]
         name = CHAIN_NAMES.get(p["chain"], p["chain"])
-        if x <= STOP_LOSS_X:
+        if x <= stop:
             final = self.value_now(p, price)
             self.close(p, price, realized + final, "sold", f"stop-loss {x:.2f}x", notify)
             self.db.x("UPDATE positions SET watch_until=?, after_peak=? WHERE id=?",
@@ -803,12 +852,13 @@ def build_report(db, since=0.0, heading="📊 Daily report (PRETEND money)"):
     if total:
         total["best"] = None
         parts.append(fmt_block(f"\n🧮 ALL {len(CHAINS)} TOGETHER", total))
-    alt = [(CHAIN_NAMES.get(c, c), what_if_half_at_2x(db, c, since)) for c in CHAINS]
-    parts.append("\n🔀 What-if OLD rule: sell ALL at 3x (same small-pool coins):")
-    for name, v in alt:
-        parts.append(f"{name}: {'+' if v >= 0 else '-'}${abs(v):.2f}")
-    tot = sum(v for _, v in alt)
-    parts.append(f"All {len(CHAINS)}: {'+' if tot >= 0 else '-'}${abs(tot):.2f}  (compare with the 3x-only profit above)")
+    if CHAINS != SURV_CHAINS:
+        alt = [(CHAIN_NAMES.get(c, c), what_if_half_at_2x(db, c, since)) for c in CHAINS]
+        parts.append("\n🔀 What-if OLD rule: sell ALL at 3x (same small-pool coins):")
+        for name, v in alt:
+            parts.append(f"{name}: {'+' if v >= 0 else '-'}${abs(v):.2f}")
+        tot = sum(v for _, v in alt)
+        parts.append(f"All {len(CHAINS)}: {'+' if tot >= 0 else '-'}${abs(tot):.2f}  (compare with the 3x-only profit above)")
     ws = [wallet(db, c) for c in CHAINS]
     parts.append("\n💰 Pretend wallets now (cash left / total worth):")
     for w in ws:
@@ -1091,6 +1141,30 @@ class Telegram:
                                       "your records and settings are kept)")
                             self.offset_save(db)
                             threading.Timer(2.0, lambda: os._exit(0)).start()   # the server starts it again
+                    elif cmd == "/startsurvivor":
+                        parts = (msg.get("text") or "").split()
+                        if len(parts) == 2 and parts[1].lower() == "yes":
+                            stamp = start_survivor(db)
+                            self.send("🧪 SURVIVOR TEST STARTED (pretend money).\n"
+                                      "• Solana coins 1-3 days old, pool $20k+, still rising, holder check ON\n"
+                                      "• $10 per coin, max 6 a day, bought in BOTH accounts\n"
+                                      "• Account A: 2.1x/3x/4x, stop 0.6x · Account B: 50% at 1.5x, trail 20%, stop 0.8x\n"
+                                      "• Both sell everything after 72h · 100 buys or 21 days\n"
+                                      f"Old record saved as a backup ({stamp}). Send /survivor any time for the scorecard.")
+                        else:
+                            self.send("⚠️ This ENDS the new-launch strategy, clears all pretend trades, and starts the "
+                                      "survivor test with Account A and Account B ($500 each). A backup is kept.\n"
+                                      "To confirm, send:  /startsurvivor yes")
+                    elif cmd in ("/survivor", "/test", "/scorecard"):
+                        self.send(survivor_report(db) if is_survivor_mode(db) else
+                                  "The survivor test isn't running. Start it with /startsurvivor")
+                    elif cmd == "/candidates":
+                        rows = db.q("SELECT reason, COUNT(*) n FROM candidates WHERE t>? GROUP BY reason ORDER BY n DESC",
+                                    (now_ts() - 86400,))
+                        self.send("🔎 Coins looked at in the last 24h, and why they were skipped:\n" +
+                                  ("\n".join(f"{r['n']:>4} × {r['reason']}" for r in rows) or "none yet"))
+                    elif cmd == "/reset" and is_survivor_mode(db):
+                        self.send("In the survivor test, use /startsurvivor yes to restart the test from zero.")
                     elif cmd == "/reset":
                         parts = (msg.get("text") or "").split()
                         if len(parts) == 2 and parts[1].lower() == "yes":
@@ -1134,7 +1208,10 @@ class Telegram:
                     elif cmd == "/open":
                         self.send(open_list(db))
                     elif cmd in ("/help", "/start"):
-                        self.send("Commands:\n/status – results since start, split by chain\n"
+                        self.send("Survivor test:\n/survivor – the scorecard (Account A vs B, pass/fail)\n"
+                                  "/candidates – coins looked at today and why they were skipped\n"
+                                  "/startsurvivor – start (or restart) the survivor test\n\n"
+                                  "Commands:\n/status – results since start, split by account\n"
                                   "/report – last 24 hours, split by chain\n/open – coins held now\n"
                                   "/dips – how low coins dipped before winning (to pick the stop-loss)\n"
                                   "/shadow – watch-only holder check: would skipping risky-holder coins help?\n"
@@ -1158,6 +1235,24 @@ def close_type(p):
     if p["status"] == "sold" and (p["proceeds_usd"] or 0) < p["cost_usd"]:
         return "loss"
     return p["status"]
+
+
+def survivor_card(db):
+    """Small public-safe summary of the survivor test for the dashboards."""
+    st = survivor_status(db)
+    accts = {}
+    for acct in SURV_CHAINS:
+        ps = db.q("SELECT * FROM positions WHERE chain=?", (acct,))
+        pls = [position_pl(p) for p in ps]
+        total = sum(pls)
+        rugs = sum(1 for p in ps if p["status"] == "rugged")
+        accts[acct] = {"pl": round(total, 2), "pct": round(total / START_WALLET_USD * 100, 1),
+                       "no_best": round(total - max(pls), 2) if pls else 0.0,
+                       "rug_pct": round(rugs / len(ps) * 100, 1) if ps else 0.0, "coins": len(ps)}
+    return {"day": round(st["days"], 1), "limit_days": st["limit_days"], "buys": st["buys"],
+            "target": SURV_TARGET_BUYS, "buying": st["buying"], "qualified": st["qualified"],
+            "today": st["today"], "max_day": SURV_MAX_BUYS_DAY, "accounts": accts,
+            "pass_pct": SURV_PASS_PCT, "max_rug_pct": SURV_MAX_RUG_PCT}
 
 
 def dashboard_data(db):
@@ -1187,7 +1282,8 @@ def dashboard_data(db):
             "total": {"start": START_WALLET_USD * len(ws),
                       "cash": round(sum(w["cash"] for w in ws), 2),
                       "worth": round(sum(w["worth"] for w in ws), 2)},
-            "events": events[:120], "history": hist, "holding": holding}
+            "events": events[:120], "history": hist, "holding": holding,
+            "survivor": survivor_card(db) if is_survivor_mode(db) else None}
 
 
 def reason_group(reason):
@@ -1322,6 +1418,217 @@ def start_dashboard(db):
 
 # -------------------------------------------------------------------- main --
 
+# ---------------------------------------------------------- survivor test --
+# Rules agreed by all 8 AIs (20 Dec 2026). Fixed on purpose: they are NOT changeable with /set,
+# so the test can't be tuned half-way through.
+SURV_MIN_AGE_H, SURV_MAX_AGE_H = 24.0, 72.0
+SURV_MIN_POOL_USD = 20000.0
+SURV_MAX_H6_PCT = 200.0          # not up more than 3x in 6 hours
+SURV_BUY_USD = 10.0
+SURV_MAX_BUYS_DAY = 6
+SURV_TARGET_BUYS = 100
+SURV_DAYS, SURV_DAYS_EXTENDED = 21, 42
+SURV_A_STEPS, SURV_A_STOP = [2.1, 3.0, 4.0], 0.6
+SURV_B_HALF, SURV_B_TRAIL, SURV_B_STOP = 1.5, 0.20, 0.8
+SURV_MAX_HOLD_H = 72
+SURV_RUG_LIQ_USD = 2000.0        # a $20k+ pool that drops under $2k = rug
+SURV_SCAN_MIN = 10
+SURV_PASS_PCT, SURV_MAX_RUG_PCT, SURV_LOW_WARN = 10.0, 5.0, 400.0
+STABLE_MINTS = {"So11111111111111111111111111111111111111112",
+                "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"}
+
+
+def is_survivor_mode(db):
+    return db.get("mode") == "survivor"
+
+
+def apply_mode(db):
+    """Point every report and dashboard at the right accounts."""
+    if is_survivor_mode(db):
+        CHAINS[:] = SURV_CHAINS
+    else:
+        CHAINS[:] = [c.strip() for c in env("CHAINS", "solana,bsc,base,polygon,ton").split(",") if c.strip()]
+
+
+def start_survivor(db):
+    stamp = reset_all(db)
+    db.x("DELETE FROM candidates")
+    db.put("mode", "survivor")
+    db.put("surv_start", now_ts())
+    db.put("surv_qualified", 0)
+    db.put("surv_last_scan", 0)
+    apply_mode(db)
+    return stamp
+
+
+def survivor_candidates():
+    """Solana pools from GeckoTerminal's busiest lists. {token: (gecko attributes)}"""
+    out = {}
+    paths = [f"trending_pools?duration=24h&page={i}" for i in range(1, 6)] + \
+            [f"trending_pools?duration=6h&page={i}" for i in range(1, 4)] + \
+            [f"pools?sort=h24_volume_usd_desc&page={i}" for i in range(1, 9)] + \
+            [f"pools?sort=h24_tx_count_desc&page={i}" for i in range(1, 5)]
+    for path in paths:
+        data = get_json(f"{GECKO}/networks/solana/{path}", tries=2) or {}
+        for pool in (data.get("data") or []) if isinstance(data, dict) else []:
+            tid = (((pool.get("relationships") or {}).get("base_token") or {}).get("data") or {}).get("id", "")
+            if tid.startswith("solana_"):
+                mint = tid[len("solana_"):]
+                if mint not in STABLE_MINTS:
+                    out.setdefault(mint, pool.get("attributes") or {})
+        time.sleep(2.2)
+    for path in ("/token-boosts/top/v1", "/token-boosts/latest/v1", "/token-profiles/latest/v1"):
+        data = get_json(DEX + path) or []
+        for item in data if isinstance(data, list) else []:
+            if item.get("chainId") == "solana" and item.get("tokenAddress") not in STABLE_MINTS:
+                out.setdefault(item.get("tokenAddress"), {})
+    return out
+
+
+def survivor_rules(pair):
+    """Entry rules on DexScreener numbers. Returns (reason or None, details)."""
+    liq = fnum((pair.get("liquidity") or {}).get("usd"))
+    created = fnum(pair.get("pairCreatedAt"))
+    age_h = (now_ts() * 1000 - created) / 3600000 if created else -1
+    vol = pair.get("volume") or {}
+    ch = pair.get("priceChange") or {}
+    v24, v6 = fnum(vol.get("h24")), fnum(vol.get("h6"))
+    h6, h24 = fnum(ch.get("h6")), fnum(ch.get("h24"))
+    info = {"age_h": round(age_h, 1), "liq": round(liq), "vol24": round(v24), "h6": h6, "h24": h24,
+            "rank": round(v6 / liq, 3) if liq else 0}
+    if age_h < 0:
+        return "no launch time", info
+    if age_h < SURV_MIN_AGE_H:
+        return "younger than 24h", info
+    if age_h > SURV_MAX_AGE_H:
+        return "older than 72h", info
+    if liq < SURV_MIN_POOL_USD:
+        return "pool under $20k", info
+    if v24 < liq:
+        return "24h trading smaller than pool", info
+    if h24 <= 0:
+        return "below its price 24h ago", info
+    if h6 <= 0:
+        return "not rising over last 6h", info
+    if h6 > SURV_MAX_H6_PCT:
+        return "up more than 3x in 6h", info
+    return None, info
+
+
+def survivor_status(db):
+    """Where the test stands: buys, days, deadline, whether new buys are still allowed."""
+    start = fnum(db.get("surv_start"), now_ts())
+    days = (now_ts() - start) / 86400
+    buys = db.q("SELECT COUNT(*) n FROM positions WHERE chain='surv_a'")[0]["n"]
+    qual = int(fnum(db.get("surv_qualified"), 0))
+    limit = SURV_DAYS
+    if days >= 5 and qual / max(days, 1e-9) < 3:
+        limit = SURV_DAYS_EXTENDED          # too few coins qualify: run longer, never change the rules
+    buying = buys < SURV_TARGET_BUYS and days < limit
+    today = db.q("SELECT COUNT(*) n FROM positions WHERE chain='surv_a' AND opened_at>?",
+                 (now_ts() - 86400,))[0]["n"]
+    return {"start": start, "days": days, "buys": buys, "qualified": qual, "limit_days": limit,
+            "buying": buying, "today": today}
+
+
+def survivor_scan(db, trader, notify):
+    if now_ts() - fnum(db.get("surv_last_scan"), 0) < SURV_SCAN_MIN * 60:
+        return
+    db.put("surv_last_scan", now_ts())
+    st = survivor_status(db)
+    if not st["buying"]:
+        if db.get("surv_done_told") != "1":
+            db.put("surv_done_told", "1")
+            notify("🏁 Survivor test: no more new buys (limit reached). Open coins finish within 72h. "
+                   "Send /survivor for the result.")
+        return
+    cands = survivor_candidates()
+    bought_before = {r["token"] for r in db.q("SELECT DISTINCT token FROM positions")}
+    todo = [t for t in cands if t not in bought_before]
+    pairs = best_pairs("solana", todo) if todo else {}
+    for t in todo:
+        pair = pairs.get(t)
+        if pair is None:
+            continue
+        sym = ((pair.get("baseToken") or {}).get("symbol") or "?")[:20]
+        pname = ((pair.get("baseToken") or {}).get("name") or "")[:40]
+        reason, info = survivor_rules(pair)
+        tax = 0
+        if reason is None:
+            reason, tax = check_solana(t)            # RugCheck: mint/freeze/danger flags
+            if reason is None:
+                reason = check_solana_goplus(t)
+            if reason is None:
+                sh = SHADOW.get(t)
+                if sh is None:
+                    reason = "holder data unavailable"
+                elif sh["flags"]:
+                    reason = "holder check: " + ", ".join(sh["flags"])
+        if reason is None:
+            db.put("surv_qualified", int(fnum(db.get("surv_qualified"), 0)) + 1)
+            if survivor_status(db)["today"] >= SURV_MAX_BUYS_DAY:
+                reason = "limit: 6 buys in 24h"
+            elif trader.cash("surv_a") < SURV_BUY_USD or trader.cash("surv_b") < SURV_BUY_USD:
+                reason = "limit: pretend wallet empty"
+        last = db.q("SELECT MAX(t) m FROM candidates WHERE token=?", (t,))[0]["m"]
+        if reason is None or not last or now_ts() - last > 4 * 3600:   # log each coin at most every 4h
+            db.x("INSERT INTO candidates(t, token, symbol, age_h, liq, vol24, h6, h24, rank, reason)"
+                 " VALUES(?,?,?,?,?,?,?,?,?,?)", (now_ts(), t, sym, info["age_h"], info["liq"], info["vol24"],
+                                                  info["h6"], info["h24"], info["rank"], reason or "BOUGHT"))
+        hard = reason and (reason.startswith("holder check") or reason.startswith("danger")
+                           or "print more" in reason or "freeze" in reason or "GoPlus" in reason)
+        if reason is None or hard:                     # shows up as a shooting star on D2
+            db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason, name)"
+                 " VALUES(?,?,?,?,?,?,?)", ("surv_a", t, sym, now_ts(),
+                                            "rejected" if reason else "bought", reason or "", pname))
+        if reason:
+            continue
+        for acct, tier in (("surv_a", "survA"), ("surv_b", "survB")):
+            trader.buy(acct, t, pair, tax, cost=SURV_BUY_USD, tier=tier)
+        SHADOW.pop(t, None)
+        notify(f"🟡 Survivor test: pretend-bought ${SURV_BUY_USD:.0f} of {sym} in BOTH accounts "
+               f"(age {info['age_h']:.0f}h, pool ${info['liq']:,.0f}, +{info['h24']:.0f}% in 24h)")
+        time.sleep(0.5)
+
+
+def survivor_report(db):
+    """The pass/fail scorecard agreed in advance."""
+    st = survivor_status(db)
+    out = ["🧪 SURVIVOR TEST – PRETEND money (rules fixed in advance)",
+           f"Day {st['days']:.1f} of {st['limit_days']} | buys {st['buys']}/{SURV_TARGET_BUYS} | "
+           f"bought in last 24h: {st['today']}/{SURV_MAX_BUYS_DAY}",
+           f"Coins that passed every rule so far: {st['qualified']}"
+           + ("" if st["buying"] else "  |  🏁 buying has ended"), ""]
+    for acct, title in (("surv_a", "🅰️ Account A – old exits (2.1x / 3x / 4x, stop 0.6x)"),
+                        ("surv_b", "🅱️ Account B – 50% at 1.5x, trail rest 20%, stop 0.8x")):
+        ps = db.q("SELECT * FROM positions WHERE chain=?", (acct,))
+        pls = [position_pl(p) for p in ps]
+        total = sum(pls)
+        no_best = total - max(pls) if pls else 0.0
+        rugs = sum(1 for p in ps if p["status"] == "rugged")
+        rug_pct = rugs / len(ps) * 100 if ps else 0.0
+        wins = sum(1 for p in ps if p["status"] != "open" and close_type(p) == "sold")
+        losses = sum(1 for p in ps if p["status"] != "open" and close_type(p) == "loss")
+        timed = sum(1 for p in ps if "72h" in (p["note"] or ""))
+        opn = sum(1 for p in ps if p["status"] == "open")
+        worth = START_WALLET_USD + total
+        pct = total / START_WALLET_USD * 100
+        ok1, ok2, ok3 = pct >= SURV_PASS_PCT, no_best > 0, rug_pct <= SURV_MAX_RUG_PCT
+        sign = lambda v: ("+" if v >= 0 else "-") + f"${abs(v):.2f}"
+        out += [title,
+                f"Worth ${worth:.2f} (started $500) → {sign(total)} ({pct:+.1f}%)",
+                f"Coins: {len(ps)} | won {wins} | lost {losses} | rugged {rugs} | 72h exits {timed} | holding {opn}",
+                f"{'✅' if ok1 else '❌'} up at least 10%   {'✅' if ok2 else '❌'} still positive without best coin ({sign(no_best)})"
+                f"   {'✅' if ok3 else '❌'} rugs ≤5% ({rug_pct:.0f}%)"]
+        if worth < SURV_LOW_WARN:
+            out.append("⚠️ Below $400: this account can no longer pass, but keeps recording for the comparison.")
+        out.append("")
+    out.append("PASS needs all 3 ✅ at the END of the test (not part-way). A pass means a longer "
+               "pretend test next – still no real money. If neither passes: stop the project.")
+    return "\n".join(out)
+
+
 def scan_once(db, trader, notify):
     found = discover(CHAINS)
     for chain, tokens in found.items():
@@ -1361,6 +1668,7 @@ def scan_once(db, trader, notify):
 def main():
     db = DB(DB_PATH)
     load_settings(db)
+    apply_mode(db)
     if not db.get("started_at"):
         db.put("started_at", now_ts())
     if not db.get("dips_since"):
@@ -1371,20 +1679,30 @@ def main():
     stop = threading.Event()
     start_dashboard(db)
     threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
-    tg.send(f"🤖 Launch Hunter started (PRETEND money). Watching: "
-            f"{', '.join(CHAIN_NAMES.get(c, c) for c in CHAINS)}. Send /help for commands.")
+    if is_survivor_mode(db):
+        tg.send("🤖 StarRadar started – SURVIVOR TEST (pretend money): Solana coins 1-3 days old, "
+                "Account A vs Account B. Send /survivor for the scorecard, /help for commands.")
+    else:
+        tg.send(f"🤖 Launch Hunter started (PRETEND money). Watching: "
+                f"{', '.join(CHAIN_NAMES.get(c, c) for c in CHAINS)}. Send /help for commands.")
     notify = tg.send if os.environ.get("NOTIFY_EVERY_TRADE", "1") == "1" else (lambda m: None)
     while True:
         try:
-            scan_once(db, trader, notify)
+            if is_survivor_mode(db):
+                survivor_scan(db, trader, notify)
+            else:
+                scan_once(db, trader, notify)
             trader.update(notify)
             trader.watch_stopped()
             snapshot(db)
             local = datetime.now(tz())
             today = local.strftime("%Y-%m-%d")
             if local.hour >= REPORT_HOUR and db.get("last_report") != today:
-                tg.send(build_report(db, now_ts() - 86400, "📊 Daily report – last 24 hours (PRETEND money)")
-                        + "\n\n" + build_report(db, 0, "📈 Since start"))
+                if is_survivor_mode(db):
+                    tg.send(survivor_report(db))
+                else:
+                    tg.send(build_report(db, now_ts() - 86400, "📊 Daily report – last 24 hours (PRETEND money)")
+                            + "\n\n" + build_report(db, 0, "📈 Since start"))
                 db.put("last_report", today)
         except Exception as e:
             log.exception("loop error: %s", e)

@@ -54,8 +54,8 @@
 <script>
 /* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
 var LH=(function(){
-  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
-  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON"};
+  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547"};
+  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Account A",surv_b:"Account B"};
   var IDS=["solana","bsc","base","polygon","ton"];
   var DEMO=location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
   var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
@@ -88,7 +88,8 @@ var LH=(function(){
     return build()}
   function start(cb,status){
     function poll(){if(DEMO){cb(tick());status&&status(true,"DEMO · sample data");return}
-      fetch("/show/api",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){cb(d);status&&status(true,"LIVE")})
+      fetch("/show/api",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){if(d&&d.chains&&d.chains.length){var ids=d.chains.map(function(c){return c.id});
+        if(ids.join()!==IDS.join())IDS.splice.apply(IDS,[0,IDS.length].concat(ids))}cb(d);status&&status(true,"LIVE")})
         .catch(function(){status&&status(false,"reconnecting…")})}
     poll();setInterval(poll,DEMO?4500:8000)}
   function money(v){var s=Math.abs(v).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,",");return (v<0?"-$":"$")+s}
@@ -259,7 +260,7 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;odo(t.worth,pl<0);
   d.chains.slice().sort(function(a,b){return (b.worth-b.start)-(a.worth-a.start)}).forEach(function(c,i){rank[c.id]=i+1});
   var bt=bestToday(d);if(bt){document.getElementById("bestv").innerHTML='$'+String(bt.symbol).replace(/</g,"")+' <span style="color:#22f08a">'+bt.x.toFixed(1)+'×</span>';
     document.getElementById("bests").textContent=NAME[bt.chain]+" · "+(bt.how==="sold"?"sold at this price":"highest price reached")}
-  var pe=document.getElementById("pct");pe.textContent=(pl>=0?"▲ +":"▼ ")+(pl/t.start*100).toFixed(2)+"%  ·  5 ACCOUNTS · STARTED "+money(t.start);pe.style.color=pl>=0?"#5dffb0":"#ff7a92";
+  var pe=document.getElementById("pct");pe.textContent=(pl>=0?"▲ +":"▼ ")+(pl/t.start*100).toFixed(2)+"%  ·  "+d.chains.length+" ACCOUNTS · STARTED "+money(t.start);pe.style.color=pl>=0?"#5dffb0":"#ff7a92";
   var sc=0,pa=0,so=0,ru=0;d.chains.forEach(function(c){sc+=c.checked;pa+=c.bought;so+=c.sold;ru+=c.rugged});
   cnt("s1",sc);cnt("s2",pa);cnt("s3",so);cnt("s4",ru);document.getElementById("s5").textContent=(so+ru)?Math.round(so/(so+ru)*100)+"%":"–";
   var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-12);

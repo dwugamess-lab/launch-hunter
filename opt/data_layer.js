@@ -1,7 +1,7 @@
 /* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
 var LH=(function(){
-  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5"};
-  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON"};
+  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547"};
+  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Account A",surv_b:"Account B"};
   var IDS=["solana","bsc","base","polygon","ton"];
   var DEMO=location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
   var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
@@ -34,7 +34,8 @@ var LH=(function(){
     return build()}
   function start(cb,status){
     function poll(){if(DEMO){cb(tick());status&&status(true,"DEMO · sample data");return}
-      fetch("/show/api",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){cb(d);status&&status(true,"LIVE")})
+      fetch("/show/api",{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(d){if(d&&d.chains&&d.chains.length){var ids=d.chains.map(function(c){return c.id});
+        if(ids.join()!==IDS.join())IDS.splice.apply(IDS,[0,IDS.length].concat(ids))}cb(d);status&&status(true,"LIVE")})
         .catch(function(){status&&status(false,"reconnecting…")})}
     poll();setInterval(poll,DEMO?4500:8000)}
   function money(v){var s=Math.abs(v).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,",");return (v<0?"-$":"$")+s}
