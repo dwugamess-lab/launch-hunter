@@ -96,7 +96,7 @@
 /* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
 var LH=(function(){
   var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547"};
-  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Account A",surv_b:"Account B"};
+  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Solana A",surv_b:"Solana B"};
   var IDS=["solana","bsc","base","polygon","ton"];
   var DEMO=location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
   var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
@@ -256,23 +256,29 @@ requestAnimationFrame(frame);
 /* ---- shooting stars: each one is a new coin heading for its chain's planet ---- */
 function updateComets(){
   for(var i=comets.length-1;i>=0;i--){var cm=comets[i];cm.t+=slow;if(cm.t<0)continue;
-    var P=window["P_"+cm.chain];if(!P)continue;
+    var P=window["P_"+cm.chain];
+    if(!P||IDS.indexOf(cm.chain)<0){cm.chain=IDS[i%IDS.length];P=window["P_"+cm.chain];if(!P)continue}   // planet gone: aim at one that exists
+    cm.age=(cm.age||0)+slow;
     cm.hist.unshift({x:cm.x,y:cm.y});if(cm.hist.length>(cm.state==="fly"?22:10))cm.hist.pop();
     if(cm.state==="fly"){var rr=pSize(cm.chain),dx=P.x-cm.x,dy=P.y-cm.y,d=Math.hypot(dx,dy)||1,
-        sp=Math.max(2,Math.min(5.5,d*.0225))*slow;
+        sp=Math.max(2,Math.min(5.5,d*.0225))*slow*(cm.age>420?2.5:1);   // never miss: speed up if it takes too long
       cm.vx+=(dx/d*sp-cm.vx)*.12;cm.vy+=(dy/d*sp-cm.vy)*.12;cm.x+=cm.vx;cm.y+=cm.vy;
       if(d<rr+6){var c=COL[cm.chain];
         if(cm.ok){pump[cm.chain]=T;boom(P.x,P.y,c,40,3.5);boom(P.x,P.y,"#fff",16,2.5);rings.push({x:P.x,y:P.y,r:rr,v:3,a:1,c:c});
           rings.push({x:P.x,y:P.y,r:rr,v:5,a:.8,c:"#ffd23f"});txt(P.x,P.y-rr-46,"✓ BUY $"+cm.sym,"#ffd23f",MOB?14:17);SFX.ching();comets.splice(i,1)}
         else{var nx=-dx/d,ny=-dy/d,tw=(Math.random()-.5)*1.4;          /* bounce: push straight back out, with a little spin */
           cm.vx=(nx*Math.cos(tw)-ny*Math.sin(tw))*2.4;cm.vy=(nx*Math.sin(tw)+ny*Math.cos(tw))*2.4;
-          cm.state="bounce";cm.a=1;boom(cm.x,cm.y,"#ff4766",10,2);rings.push({x:P.x,y:P.y,r:rr+2,v:1.2,a:.6,c:"#ff4766"});
+          cm.state="bounce";cm.a=1;cm.bt=T;boom(cm.x,cm.y,"#ff4766",10,2);rings.push({x:P.x,y:P.y,r:rr+2,v:1.2,a:.6,c:"#ff4766"});
           cm.reason="✕ "+(WHY[cm.why]||cm.why);
           if(T-bounceT>900){SFX.bonk();bounceT=T}}}}
-    else{cm.x+=cm.vx*slow;cm.y+=cm.vy*slow;cm.vx*=.985;cm.vy*=.985;cm.a-=.0035*slow;if(cm.a<=0)comets.splice(i,1)}}}
+    else{   /* bounced: drift away, float in space for 10 seconds, then slowly fade */
+      var f=T-(cm.bt||T);cm.x+=cm.vx*slow;cm.y+=cm.vy*slow;
+      var sp2=Math.hypot(cm.vx,cm.vy);if(sp2>.35){cm.vx*=.975;cm.vy*=.975}           // slow to a gentle drift, never stop
+      cm.y+=Math.sin(T/700+cm.x*.01)*.12;                                            // soft bobbing
+      if(f>10000)cm.a-=.0022*slow;if(cm.a<=0)comets.splice(i,1)}}}
 function drawComets(bounced){
   comets.forEach(function(cm){if(cm.t<0||(cm.state==="bounce")!==bounced)return;
-    var c2=bounced?"#7d86a8":COL[cm.chain],al=bounced?cm.a*.6:1;
+    var c2=bounced?"#7d86a8":COL[cm.chain],al=bounced?cm.a*.8:1;
     cm.hist.forEach(function(h,q){g.globalAlpha=(1-q/cm.hist.length)*.8*al;g.beginPath();g.arc(h.x,h.y,(bounced?2.4:3.4)*(1-q/cm.hist.length),0,6.283);g.fillStyle=c2;g.fill()});
     g.globalAlpha=al;g.beginPath();g.arc(cm.x,cm.y,bounced?2.6:3.8,0,6.283);g.fillStyle=bounced?"#aab0c8":"#fff";g.shadowColor=c2;g.shadowBlur=bounced?4:16;g.fill();g.shadowBlur=0;
     var fs=MOB?10:12;g.textAlign="left";g.font="700 "+fs+"px Inter,system-ui";

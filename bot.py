@@ -100,7 +100,7 @@ FEE_USD = {
     "ton": env("FEE_USD_TON", 0.25, float),
 }
 CHAIN_NAMES = {"solana": "Solana", "bsc": "BNB", "base": "Base", "polygon": "Polygon", "ton": "TON",
-               "surv_a": "Account A", "surv_b": "Account B"}
+               "surv_a": "Solana A", "surv_b": "Solana B"}
 # Survivor test (agreed by the 8-AI sparring, 20 Dec 2026): two pretend accounts that trade the
 # SAME Solana coins. They are stored as two "chains" so every report and dashboard just works.
 SURV_CHAINS = ["surv_a", "surv_b"]
@@ -1315,6 +1315,16 @@ def public_data(db):
         groups[g] = groups.get(g, 0) + r["n"]
     d["scans"] = [{"chain": r["chain"], "symbol": r["symbol"], "name": r["name"] or "", "ok": r["decision"] == "bought",
                    "why": reason_group(r["reason"]), "t": r["first_seen"]} for r in seen]
+    if is_survivor_mode(db):
+        # every coin the survivor test looks at becomes a shooting star. A bought coin flies to BOTH
+        # planets (both accounts buy it); a skipped coin goes to one of them.
+        scans = []
+        for r in db.q("SELECT t, token, symbol, reason FROM candidates ORDER BY t DESC LIMIT 40"):
+            ok = r["reason"] == "BOUGHT"
+            why = "" if ok else (r["reason"] or "").replace("holder check: ", "")[:34]
+            for ch in (SURV_CHAINS if ok else [SURV_CHAINS[sum(map(ord, r["token"] or "")) % 2]]):
+                scans.append({"chain": ch, "symbol": r["symbol"], "name": "", "ok": ok, "why": why, "t": r["t"]})
+        d["scans"] = scans
     d["agents"] = groups
     d["simulated"] = True
     return d
