@@ -54,8 +54,8 @@
 <script>
 /* Shared data feed for dashboard options: live from the bot (/show/api) or demo sample data. */
 var LH=(function(){
-  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547"};
-  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Solana A",surv_b:"Solana B"};
+  var COL={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547",surv_r:"#c08cff"};
+  var NAME={solana:"Solana",bsc:"BNB",base:"Base",polygon:"Polygon",ton:"TON",surv_a:"Solana A",surv_b:"Solana B",surv_r:"Solana Random"};
   var IDS=["solana","bsc","base","polygon","ton"];
   var DEMO=location.protocol==="file:"||new URLSearchParams(location.search).has("demo");
   var demo=null,SY=["MOCHI","ZAPP","LUMI","YETI","NOVA","PIXL","FROGY","GIGA","KITE","BLOB","SNEK","HAMI","TURBO","PUFF","ZEST","ROCKO"],
@@ -119,7 +119,11 @@ var SFX=(function(){
     buy:function(){if(!on)return;tone(660,0,.09,"square",.06);tone(990,.07,.12,"square",.05)},
     ching:function(){if(!on)return;tone(1760,0,.5,"sine",.16);tone(2637,.04,.6,"sine",.11);tone(3520,.08,.45,"triangle",.06);
       tone(1760,.32,.35,"sine",.08);tone(2637,.36,.4,"sine",.06)},
-    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)}
+    bonk:function(){if(!on)return;tone(180,0,.12,"sine",.05)},
+    ding:function(){if(!on)return;tone(2093,0,.08,"sine",.035)},
+    whoosh:function(){if(!on)return;[880,740,620,520,440,370].forEach(function(f,i){tone(f,i*.035,.09,"triangle",.05)})},
+    rocket:function(){if(!on)return;[300,420,600,850,1200].forEach(function(f,i){tone(f,i*.05,.12,"sawtooth",.025)})},
+    crack:function(){if(!on)return;tone(140,0,.18,"square",.05);tone(90,.1,.3,"sine",.06)}
   };
 })();
 function soundButton(parent){

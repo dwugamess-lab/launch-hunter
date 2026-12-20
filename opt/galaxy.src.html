@@ -350,10 +350,10 @@ function render(d){state=d;var t=d.total,pl=t.worth-t.start;document.getElementB
   var b=bestToday(d);if(b){document.getElementById("bestv").innerHTML='$'+String(b.symbol).replace(/</g,"")+' <span style="color:#22f08a">'+b.x.toFixed(1)+'×</span>';
     document.getElementById("bests").textContent=NAME[b.chain]+" · "+(b.how==="sold"?"sold at this price":"highest price reached")}
   var sv=d.survivor,sb=document.getElementById("survbox");
-  if(sv){sb.style.display="";var A=sv.accounts.surv_a||{},B=sv.accounts.surv_b||{};
+  if(sv){sb.style.display="";var A=sv.accounts.surv_a||{},B=sv.accounts.surv_b||{},Rr=sv.accounts.surv_r||{};
     function pc(v){return '<b style="color:'+(v>=0?"#22f08a":"#ff4766")+'">'+(v>=0?"+":"")+(v||0).toFixed(1)+'%</b>'}
     sb.innerHTML='<div class="k">🧪 SURVIVOR TEST</div><div class="v" style="font-size:15px">Day '+sv.day.toFixed(1)+' / '+sv.limit_days+
-      ' · '+sv.buys+' / '+sv.target+' coins</div><div class="s">A (old exits) '+pc(A.pct)+' &nbsp;·&nbsp; B (new exits) '+pc(B.pct)+
+      ' · '+sv.buys+' / '+sv.target+' coins</div><div class="s">A (old exits) '+pc(A.pct)+' &nbsp;·&nbsp; B (new exits) '+pc(B.pct)+'<br>🎲 Random (yardstick) '+pc(Rr.pct)+
       '<br>Pass mark: +'+sv.pass_pct+'% · '+(sv.buying?'buying':'🏁 buying ended')+'</div>'}else sb.style.display="none";
   var ns=(d.scans||[]).filter(function(s){var k=s.chain+s.symbol+s.t;if(seenS[k])return 0;seenS[k]=1;return 1}).reverse().slice(-10);
   ns.forEach(function(s,i){var a=Math.random()*6.283,R=Math.max(W,H)*.7;comets.push({sym:String(s.symbol).slice(0,10),name:String(s.name||"").slice(0,22),chain:s.chain,ok:s.ok,why:s.why,state:"fly",gate:s.gate,gi:0,

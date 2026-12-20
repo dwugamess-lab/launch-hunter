@@ -157,7 +157,7 @@
 <script>
 (function(){
   "use strict";
-  var COLORS={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547"};
+  var COLORS={solana:"#ffd23f",bsc:"#ff9f1c",base:"#3ee07a",polygon:"#a06bff",ton:"#ff6fb5",surv_a:"#5bd0ff",surv_b:"#ffb547",surv_r:"#c08cff"};
   var ICON={buy:"🟡",sold:"✅",loss:"🛑",rugged:"❌"};
   var VERB={buy:"Bought",sold:"Sold",loss:"Stop-loss sold",rugged:"Rug pull – lost"};
   var key=new URLSearchParams(location.search).get("key")||"";
@@ -230,13 +230,15 @@
         " · today "+sv.today+" / "+sv.max_day+" · passed every rule: "+sv.qualified+(sv.buying?"":" · 🏁 buying has ended");
       $("survbar").style.width=Math.min(100,Math.max(sv.buys/sv.target,sv.day/sv.limit_days)*100)+"%";
       var tk=function(ok,txt){return '<div>'+(ok?"✅":"❌")+" "+txt+'</div>'};
-      $("survaccts").innerHTML=[["surv_a","Account A","old exits: 2.1× / 3× / 4×, stop 0.6×"],["surv_b","Account B","50% at 1.5×, trail 20%, stop 0.8×"]].map(function(a){
+      $("survaccts").innerHTML=[["surv_a","Solana A","old exits: 2.1× / 3× / 4×, stop 0.6×"],["surv_b","Solana B","50% at 1.5×, trail 20%, stop 0.8×"],["surv_r","Solana Random","yardstick: random coins of the same age, A's exits"]].map(function(a){
         var x=sv.accounts[a[0]]||{pl:0,pct:0,no_best:0,rug_pct:0,coins:0};
         return '<div style="border:1px solid '+COLORS[a[0]]+'55;border-radius:12px;padding:12px;background:rgba(255,255,255,.03)">'+
           '<div style="font-weight:800;color:'+COLORS[a[0]]+'">'+a[1]+'</div><div style="font-size:12px;color:var(--mut)">'+a[2]+'</div>'+
           '<div style="font-size:26px;font-weight:800;margin:6px 0;color:'+(x.pl>=0?"var(--green)":"var(--red)")+'">'+(x.pl>=0?"+":"−")+money(Math.abs(x.pl))+' <small style="font-size:14px">('+(x.pct>=0?"+":"")+x.pct.toFixed(1)+'%)</small></div>'+
+          (a[0]==="surv_r"?'<div style="color:var(--mut)">Not trying to pass – A and B must beat it.</div></div>':
           tk(x.pct>=sv.pass_pct,"up at least "+sv.pass_pct+"%")+tk(x.no_best>0,"still positive without its best coin ("+(x.no_best>=0?"+":"−")+money(Math.abs(x.no_best))+")")+
-          tk(x.rug_pct<=sv.max_rug_pct,"rugs ≤ "+sv.max_rug_pct+"% ("+x.rug_pct.toFixed(0)+"%)")+'</div>'}).join("")}
+          tk(x.rug_pct<=sv.max_rug_pct,"rugs ≤ "+sv.max_rug_pct+"% ("+x.rug_pct.toFixed(0)+"%)")+
+          tk((x.vs_random||0)>0,"beats Random ("+((x.vs_random||0)>=0?"+":"−")+money(Math.abs(x.vs_random||0))+")")+'</div>')}).join("")}
     var ranked=d.chains.slice().sort(function(a,b){return (b.worth-b.start)-(a.worth-a.start)});
     var anyTrades=d.chains.some(function(c){return c.bought>0});
     if(anyTrades){var w=ranked[0],wp=w.worth-w.start;
