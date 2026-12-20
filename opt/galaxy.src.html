@@ -189,8 +189,8 @@ function drawCoinRings(sr,t){var sv=state&&state.survivor;if(!sv||!sv.ring)retur
 }
     g.font="800 "+(MOB?8:9)+"px Inter,system-ui";g.fillStyle=COL[id];g.textAlign="center";g.fillText(NAME[id].slice(-1),CX,CY-R*.6-4)});ringInit=true}
 /* ======== idea 2 + 3: held coins as live moons ======== */
-function drawMoon(h,j,n,p,rr,t,label){var id=h.chain,ma=t/(1400+j*160)+j*6.283/Math.max(1,n),mr=rr+16+(j%3)*7,
-    mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.6,up=h.x>=1,sz=Math.max(2.5,Math.min(9,3+(h.x-1)*6+2));
+function drawMoon(h,j,n,p,rr,t,label){var id=h.chain,ring=j%2,ma=t/(ring?3200:2400)*(ring?-1:1)+j*6.283/Math.max(1,n),mr=rr+(MOB?26:34)+ring*(MOB?18:24),
+    mx=p.x+Math.cos(ma)*mr,my=p.y+Math.sin(ma)*mr*.8,up=h.x>=1,sz=Math.max(2.5,Math.min(9,3+(h.x-1)*6+2));
   moons[id+h.symbol]={x:mx,y:my};
   var c=up?"#7dffc0":"#ff8aa0";g.beginPath();g.arc(mx,my,sz,0,6.283);g.fillStyle=c;g.shadowColor=c;g.shadowBlur=up?14:8;g.fill();g.shadowBlur=0;
   // 72-hour timer ring
