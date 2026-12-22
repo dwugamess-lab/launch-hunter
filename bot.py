@@ -104,11 +104,9 @@ CHAIN_NAMES = {"solana": "Solana", "bsc": "BNB", "base": "Base", "polygon": "Pol
                "surv_a": "Solana A", "surv_b": "Solana B", "surv_r": "Solana Random"}
 # Survivor test (agreed by the 8-AI sparring, 20 Dec 2026): two pretend accounts that trade the
 # SAME Solana coins. They are stored as two "chains" so every report and dashboard just works.
-# surv_r = the "dumb baseline": every time A and B buy, it buys one RANDOM coin from the same shelf
-# (same age 24-72h, pool $20k+, same moment, same $10) and sells it with A's exits. If A or B can't beat
-# random picks, the 5 safety checks aren't adding anything.
-SURV_CHAINS = ["surv_a", "surv_b", "surv_r"]
-SURV_TIERS = ("survA", "survB", "survR")
+# The yardstick is 200 simulated random runs (see random_picks), kept in their own small file.
+SURV_CHAINS = ["surv_a", "surv_b"]
+SURV_TIERS = ("survA", "survB", "survR")      # survR / surv_r: the single Random account of 20-22 Dec, retired
 API_CHAIN = {"surv_a": "solana", "surv_b": "solana", "surv_r": "solana"}   # which real blockchain an account trades on
 FEE_USD["surv_a"] = FEE_USD["surv_b"] = FEE_USD["surv_r"] = FEE_USD["solana"]
 
@@ -144,8 +142,17 @@ def now_ts():
 
 # ------------------------------------------------------------------- http --
 
-_session = requests.Session()
-_session.headers["User-Agent"] = "launch-hunter-paper/1.0"
+class _Sessions(threading.local):
+    """One web connection per thread: price watching and coin searching run at the same time."""
+    def __init__(self):
+        self.s = requests.Session()
+        self.s.headers["User-Agent"] = "launch-hunter-paper/1.0"
+
+    def get(self, *a, **k):
+        return self.s.get(*a, **k)
+
+
+_session = _Sessions()
 
 
 def get_json(url, params=None, tries=3):
@@ -204,6 +211,7 @@ class DB:
                 frac REAL, usd REAL, x REAL, note TEXT);
             CREATE TABLE IF NOT EXISTS candidates(t REAL, token TEXT, symbol TEXT, age_h REAL,
                 liq REAL, vol24 REAL, h6 REAL, h24 REAL, rank REAL, reason TEXT);
+            CREATE TABLE IF NOT EXISTS qualified(token TEXT PRIMARY KEY, t REAL);
             """
         )
         for col in ("tier TEXT DEFAULT 'basic'", "sold_frac REAL DEFAULT 0",
@@ -279,14 +287,20 @@ def discover(chains):
     return found
 
 
-def best_pairs(chain, tokens):
-    """DexScreener: biggest-liquidity pool for each token. {token: pair_dict}"""
+def best_pairs(chain, tokens, failed=None):
+    """DexScreener: biggest-liquidity pool for each token. {token: pair_dict}
+    failed: a set that collects tokens we could NOT ask about (site down). That is not the same as
+    a coin whose pool is gone, and must never be treated as a rug."""
     chain = api_chain(chain)
     out = {}
     tokens = list(tokens)
     for i in range(0, len(tokens), 30):
         batch = tokens[i:i + 30]
-        data = get_json(f"{DEX}/tokens/v1/{chain}/{','.join(batch)}") or []
+        data = get_json(f"{DEX}/tokens/v1/{chain}/{','.join(batch)}")
+        if data is None:
+            if failed is not None:
+                failed.update(batch)
+            continue
         if isinstance(data, dict):
             data = data.get("pairs") or []
         for p in data:
@@ -545,9 +559,60 @@ def safety_check(chain, token, pair):
 
 # ------------------------------------------------------------ paper trades --
 
+GONE_CHECKS, GONE_MIN = 10, 30      # pool missing for 10 checks AND 30 minutes = gone
+RUG_CONFIRM = 3                     # an empty pool must show 3 readings in a row
+
+
+def refresh(traders, notify):
+    """Fetch each held coin's price once and give the SAME price to every account.
+    Returns (coins asked about, coins the price site didn't answer for)."""
+    want = {}
+    for t in traders:
+        for p in t.open_positions():
+            want.setdefault(api_chain(p["chain"]), set()).add(p["token"])
+    prices, asked, failed = {}, set(), set()
+    for chain, tokens in want.items():
+        bad = set()
+        got = best_pairs(chain, tokens, bad)
+        prices.update({(chain, k): v for k, v in got.items()})
+        asked.update((chain, k) for k in tokens)
+        failed.update((chain, k) for k in bad)
+    for i, t in enumerate(traders):
+        with t.lock:
+            t.apply_prices(prices, asked, failed, notify if i == 0 else (lambda m: None))
+    return len(asked), len(failed)
+
+
+class Health:
+    """Telegram alert when a data source stays down, and again when it is back."""
+    AFTER = 600
+
+    def __init__(self):
+        self.since, self.told = {}, set()
+
+    def note(self, what, ok, notify):
+        if ok:
+            self.since.pop(what, None)
+            if what in self.told:
+                self.told.discard(what)
+                notify(f"✅ {what}: working again.")
+            return
+        first = self.since.setdefault(what, now_ts())
+        if what not in self.told and now_ts() - first >= self.AFTER:
+            self.told.add(what)
+            notify(f"⚠️ {what}: no answer for over 10 minutes. Nothing is counted as a rug because of this; "
+                   "the bot keeps trying and will tell you when it is back.")
+
+
+HEALTH = Health()
+
+
 class PaperTrader:
     def __init__(self, db):
         self.db = db
+        self.quiet = False
+        self.lock = threading.RLock()   # buying, selling and resetting never overlap
+        self.gone, self.low = {}, {}    # coins whose pool can't be seen / looks empty, and for how long
 
     def buys_last_hour(self, chain):
         return self.db.q("SELECT COUNT(*) n FROM positions WHERE chain=? AND opened_at>?",
@@ -591,7 +656,7 @@ class PaperTrader:
                       (json.dumps(sh), 1 if sh["flags"] else 0, token, chain))
         if len(SHADOW) > 500:
             SHADOW.clear()
-        log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
+        self.quiet or log.info("PAPER BUY %s %s at $%.10g ($%.0f, %s)", chain, sym, fill, cost, "ladder" if big else "basic")
         return sym, cost, big
 
     def value_now(self, pos, price, frac=None):
@@ -604,37 +669,52 @@ class PaperTrader:
         return max(gross - fee, 0.0)
 
     def update(self, notify):
-        """Check every open position: 3x -> sell, rugged -> 0."""
-        by_chain = {}
-        for p in self.db.q("SELECT * FROM positions WHERE status='open'"):
-            by_chain.setdefault(p["chain"], []).append(p)
-        for chain, poss in by_chain.items():
-            pairs = best_pairs(chain, {p["token"] for p in poss})
-            for p in poss:
-                pair = pairs.get(p["token"])
-                if pair is None:
-                    miss = int(self.db.get(f"miss:{p['id']}", 0)) + 1
-                    self.db.put(f"miss:{p['id']}", miss)
-                    if miss >= 10:  # gone for ~10 checks in a row
-                        self.close(p, 0, 0.0, "rugged", "pool disappeared", notify)
-                    continue
-                self.db.put(f"miss:{p['id']}", 0)
-                price = fnum(pair.get("priceUsd"))
-                liq = fnum((pair.get("liquidity") or {}).get("usd"))
-                x = price / p["entry_price"] if p["entry_price"] else 0
-                # low_x = lowest point BEFORE the coin first reached the first sell step (e.g. 2.1x)
-                self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?),"
-                          " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END,"
-                          " min_x=MIN(COALESCE(min_x,1), ?) WHERE id=?", (price, x, SMALL_STEPS[0], x, x, p["id"]))
-                realized = p["realized"] or 0
-                surv = p["tier"] in SURV_TIERS
-                rug_liq = SURV_RUG_LIQ_USD if surv else min(RUG_LIQUIDITY_USD, MIN_LIQUIDITY_USD * 0.5)
-                if liq < rug_liq or x <= RUG_DROP_X:
-                    self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
-                elif surv:
-                    self.survivor_exit(p, price, x, notify)
-                else:
-                    self.ladder(p, price, x, notify)
+        """Check every open position: sell steps, stop-loss, rugs."""
+        return refresh([self], notify)
+
+    def open_positions(self):
+        return self.db.q("SELECT * FROM positions WHERE status='open'")
+
+    def apply_prices(self, prices, asked, failed, notify):
+        """prices / asked / failed use (real chain, token). Only coins we asked about are touched."""
+        for p in self.open_positions():
+            key = (api_chain(p["chain"]), p["token"])
+            if key not in asked or key in failed:
+                continue                      # price site didn't answer: we know nothing, so change nothing
+            try:
+                self.apply_one(p, prices.get(key), notify)
+            except Exception as e:            # one odd coin must not stop the others
+                log.warning("price check %s: %s", p["symbol"], type(e).__name__)
+
+    def apply_one(self, p, pair, notify):
+        pid, realized = p["id"], p["realized"] or 0
+        price = fnum((pair or {}).get("priceUsd"))
+        raw_liq = ((pair or {}).get("liquidity") or {}).get("usd")
+        if pair is None or price <= 0 or raw_liq is None:
+            first, n = self.gone.get(pid, (now_ts(), 0))
+            self.gone[pid] = (first, n + 1)
+            if n + 1 >= GONE_CHECKS and now_ts() - first >= GONE_MIN * 60:
+                self.close(p, 0, realized, "rugged", "pool disappeared", notify)   # keep what was already sold
+            return
+        self.gone.pop(pid, None)
+        liq = fnum(raw_liq)
+        x = price / p["entry_price"] if p["entry_price"] else 0
+        surv = p["tier"] in SURV_TIERS
+        rug_liq = SURV_RUG_LIQ_USD if surv else min(RUG_LIQUIDITY_USD, MIN_LIQUIDITY_USD * 0.5)
+        if liq < rug_liq or x <= RUG_DROP_X:
+            self.low[pid] = self.low.get(pid, 0) + 1
+            if self.low[pid] >= RUG_CONFIRM:   # one strange reading is not a rug
+                self.close(p, price, realized, "rugged", f"pool ${liq:,.0f}, {x:.2f}x", notify)
+            return
+        self.low.pop(pid, None)
+        # low_x = lowest point BEFORE the coin first reached the first sell step (e.g. 2.1x)
+        self.db.x("UPDATE positions SET last_price=?, peak_x=MAX(peak_x, ?),"
+                  " low_x=CASE WHEN COALESCE(peak_x,1) < ? THEN MIN(COALESCE(low_x,1), ?) ELSE low_x END,"
+                  " min_x=MIN(COALESCE(min_x,1), ?) WHERE id=?", (price, x, SMALL_STEPS[0], x, x, pid))
+        if surv:
+            self.survivor_exit(p, price, x, notify)
+        else:
+            self.ladder(p, price, x, notify)
 
     def watch_stopped(self):
         """Keep watching coins sold by the stop-loss for 24 hours: did they come back?"""
@@ -658,6 +738,10 @@ class PaperTrader:
     def sell_all(self, chain=None, only_profit=False):
         """Sell every coin held right now (pretend), at the current price. Returns (count, money back).
         only_profit: sell only coins that are worth more than they cost (counting any part already sold)."""
+        with self.lock:
+            return self._sell_all(chain, only_profit)
+
+    def _sell_all(self, chain, only_profit):
         rows = self.db.q("SELECT * FROM positions WHERE status='open'" + (" AND chain=?" if chain else ""),
                          (chain,) if chain else ())
         by_chain, n, back = {}, 0, 0.0
@@ -689,7 +773,7 @@ class PaperTrader:
             final = self.value_now(p, price)
             self.close(p, price, realized + final, "sold", f"72h time exit {x:.2f}x", notify)
             return
-        if p["tier"] in ("survA", "survR"):          # Random uses A's exits, so only the PICKING differs
+        if p["tier"] in ("survA", "survR"):
             return self.ladder(p, price, x, notify, steps=SURV_A_STEPS, stop=SURV_A_STOP)
         peak = max(p["peak_x"] or 1, x)
         if sold == 0:
@@ -743,7 +827,7 @@ class PaperTrader:
             self.db.x("INSERT INTO fills(t, pos_id, chain, symbol, frac, usd, x, note) VALUES(?,?,?,?,?,?,?,?)",
                       (now_ts(), p["id"], p["chain"], p["symbol"], part, got, x, note))
             notify(f"💰 {name}: sold {note} of {p['symbol']} → +${got:.2f} (pretend money)")
-            log.info("PART SELL %s %s %s $%.2f", p["chain"], p["symbol"], note, got)
+            self.quiet or log.info("PART SELL %s %s %s $%.2f", p["chain"], p["symbol"], note, got)
             later = [v for v in steps[1:] if v > nxt + 1e-9]
             nxt = later[0] if later else steps[-1]
         self.db.x("UPDATE positions SET sold_frac=?, realized=?, next_x=? WHERE id=?",
@@ -761,7 +845,7 @@ class PaperTrader:
             notify(f"❌ {name}: {p['symbol']} rugged ({note}). " +
                    (f"Already sold part earlier, so overall +${res:.2f}" if res >= 0 else f"Lost ${-res:.2f}") +
                    " (pretend money)")
-        log.info("CLOSE %s %s %s %s", p["chain"], p["symbol"], status, note)
+        self.quiet or log.info("CLOSE %s %s %s %s", p["chain"], p["symbol"], status, note)
 
 
 # ----------------------------------------------------------------- reports --
@@ -1149,17 +1233,17 @@ class Telegram:
                     elif cmd == "/startsurvivor":
                         parts = (msg.get("text") or "").split()
                         if len(parts) == 2 and parts[1].lower() == "yes":
-                            stamp = start_survivor(db)
+                            stamp = start_survivor(db, self.trader)
                             self.send("🧪 SURVIVOR TEST STARTED (pretend money).\n"
                                       "• Solana coins 1-3 days old, pool $20k+, still rising, holder check ON\n"
                                       "• $10 per coin, max 6 a day, bought in BOTH Solana A and Solana B\n"
                                       "• A: 2.1x/3x/4x, stop 0.6x · B: 50% at 1.5x, trail 20%, stop 0.8x\n"
-                                      "• Solana Random: for each buy, one random coin of the same age (the yardstick)\n"
-                                      "• All sell everything after 72h · 100 buys or 21 days\n"
+                                      "• 🎲 200 simulated random runs as the yardstick: A and B must beat 95% of them\n"
+                                      "• Both sell everything after 72h · 100 buys or 21 days\n"
                                       f"Old record saved as a backup ({stamp}). Send /survivor any time for the scorecard.")
                         else:
                             self.send("⚠️ This ENDS the new-launch strategy, clears all pretend trades, and starts the "
-                                      "survivor test with Solana A, Solana B and Solana Random ($500 each). A backup is kept.\n"
+                                      "survivor test with Solana A and Solana B ($500 each) against 200 random runs. A backup is kept.\n"
                                       "To confirm, send:  /startsurvivor yes")
                     elif cmd in ("/survivor", "/test", "/scorecard"):
                         self.send(survivor_report(db) if is_survivor_mode(db) else
@@ -1274,9 +1358,9 @@ def survivor_card(db):
         accts[acct] = {"pl": round(total, 2), "pct": round(total / START_WALLET_USD * 100, 1),
                        "no_best": round(total - max(pls), 2) if pls else 0.0,
                        "rug_pct": round(rugs / len(ps) * 100, 1) if ps else 0.0, "coins": len(ps)}
-    rpl = accts.get("surv_r", {}).get("pl", 0.0)
-    for acct in ("surv_a", "surv_b"):
-        accts[acct]["vs_random"] = round(accts[acct]["pl"] - rpl, 2)
+    rs = random_stats()
+    for acct in SURV_CHAINS:
+        accts[acct].update(random_verdict(rs, acct, accts[acct]["pl"]))
     ring = {}
     for acct in SURV_CHAINS:
         codes = []
@@ -1288,7 +1372,7 @@ def survivor_card(db):
             else:
                 codes.append("w" if close_type(p) == "sold" else "l")
         ring[acct] = codes
-    return {"ring": ring, "gates": SURV_GATES,
+    return {"ring": ring, "gates": SURV_GATES, "random_runs": rs["runs"], "beat_pct": SURV_BEAT_PCT,
             "day": round(st["days"], 1), "limit_days": st["limit_days"], "buys": st["buys"],
             "target": SURV_TARGET_BUYS, "buying": st["buying"], "qualified": st["qualified"],
             "today": st["today"], "max_day": SURV_MAX_BUYS_DAY, "accounts": accts,
@@ -1363,13 +1447,9 @@ def public_data(db):
         for r in db.q("SELECT t, token, symbol, reason FROM candidates ORDER BY t DESC LIMIT 40"):
             ok = r["reason"] == "BOUGHT"
             why = "" if ok else (r["reason"] or "").replace("holder check: ", "")[:34]
-            for ch in (["surv_a", "surv_b"] if ok else [SURV_CHAINS[sum(map(ord, r["token"] or "")) % 3]]):
+            for ch in (SURV_CHAINS if ok else [SURV_CHAINS[sum(map(ord, r["token"] or "")) % 2]]):
                 scans.append({"chain": ch, "symbol": r["symbol"], "name": "", "ok": ok, "why": why, "t": r["t"],
                               "gate": survivor_gate(r["reason"])})
-        for p in db.q("SELECT symbol, opened_at FROM positions WHERE chain='surv_r' ORDER BY opened_at DESC LIMIT 10"):
-            scans.append({"chain": "surv_r", "symbol": p["symbol"], "name": "", "ok": True, "why": "",
-                          "t": p["opened_at"], "gate": 5})
-        scans.sort(key=lambda s: s["t"], reverse=True)
         d["scans"] = scans
     d["agents"] = groups
     d["simulated"] = True
@@ -1490,6 +1570,7 @@ SURV_MAX_HOLD_H = 72
 SURV_RUG_LIQ_USD = 2000.0        # a $20k+ pool that drops under $2k = rug
 SURV_SCAN_MIN = 10
 SURV_PASS_PCT, SURV_MAX_RUG_PCT, SURV_LOW_WARN = 10.0, 5.0, 400.0
+SURV_RANDOM_RUNS, SURV_BEAT_PCT = 200, 95.0   # yardstick: 200 random runs; beat 95% of them
 STABLE_MINTS = {"So11111111111111111111111111111111111111112",
                 "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
                 "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"}
@@ -1507,12 +1588,20 @@ def apply_mode(db):
         CHAINS[:] = [c.strip() for c in env("CHAINS", "solana,bsc,base,polygon,ton").split(",") if c.strip()]
 
 
-def start_survivor(db):
+def start_survivor(db, trader):
+    with trader.lock:
+        return _start_survivor(db, trader)
+
+
+def _start_survivor(db, trader):
     stamp = reset_all(db)
+    trader.gone.clear()
+    trader.low.clear()
+    random_reset(stamp)
+    db.x("DELETE FROM qualified")
     db.x("DELETE FROM candidates")
     db.put("mode", "survivor")
     db.put("surv_start", now_ts())
-    db.put("surv_qualified", 0)
     db.put("surv_last_scan", 0)
     apply_mode(db)
     return stamp
@@ -1577,7 +1666,7 @@ def survivor_status(db):
     start = fnum(db.get("surv_start"), now_ts())
     days = (now_ts() - start) / 86400
     buys = db.q("SELECT COUNT(*) n FROM positions WHERE chain='surv_a'")[0]["n"]
-    qual = int(fnum(db.get("surv_qualified"), 0))
+    qual = db.q("SELECT COUNT(*) n FROM qualified")[0]["n"]      # different coins, each counted once
     limit = SURV_DAYS
     if days >= 5 and qual / max(days, 1e-9) < 3:
         limit = SURV_DAYS_EXTENDED          # too few coins qualify: run longer, never change the rules
@@ -1599,23 +1688,25 @@ def survivor_scan(db, trader, notify):
             notify("🏁 Survivor test: no more new buys (limit reached). Open coins finish within 72h. "
                    "Send /survivor for the result.")
         return
+    epoch = db.get("surv_start")               # if the test is restarted while we search, drop this search
     cands = survivor_candidates()
+    HEALTH.note("Coin list (GeckoTerminal / DexScreener)", bool(cands), notify)
+    if not cands:
+        return
+    pairs = best_pairs("solana", cands)
     bought_before = {r["token"] for r in db.q("SELECT DISTINCT token FROM positions WHERE chain='surv_a'")}
-    todo = [t for t in cands if t not in bought_before]
-    shelf, buys_now = {}, 0       # shelf = every coin of the right age and pool size, whatever else it failed
-    pairs = best_pairs("solana", todo) if todo else {}
-    for t in todo:
-        pair = pairs.get(t)
-        if pair is None:
+    shelf = [t for t, p in pairs.items() if on_shelf(survivor_rules(p)[1])]
+    # step 1: rules and safety checks (slow, minutes)
+    good, asked, dead = [], 0, 0
+    for t, pair in pairs.items():
+        if t in bought_before:
             continue
-        sym = ((pair.get("baseToken") or {}).get("symbol") or "?")[:20]
-        pname = ((pair.get("baseToken") or {}).get("name") or "")[:40]
         reason, info = survivor_rules(pair)
-        if SURV_MIN_AGE_H <= info["age_h"] <= SURV_MAX_AGE_H and info["liq"] >= SURV_MIN_POOL_USD:
-            shelf[t] = pair
-        tax = 0
         if reason is None:
-            reason, tax = check_solana(t)            # RugCheck: mint/freeze/danger flags
+            asked += 1
+            SHADOW.pop(t, None)                      # never reuse an old holder check
+            reason, _ = check_solana(t)              # RugCheck: mint/freeze/danger flags
+            dead += reason == "safety data unavailable"
             if reason is None:
                 reason = check_solana_goplus(t)
             if reason is None:
@@ -1625,45 +1716,160 @@ def survivor_scan(db, trader, notify):
                 elif sh["flags"]:
                     reason = "holder check: " + ", ".join(sh["flags"])
         if reason is None:
-            db.put("surv_qualified", int(fnum(db.get("surv_qualified"), 0)) + 1)
-            if survivor_status(db)["today"] >= SURV_MAX_BUYS_DAY:
-                reason = "limit: 6 buys in 24h"
-            elif trader.cash("surv_a") < SURV_BUY_USD or trader.cash("surv_b") < SURV_BUY_USD:
-                reason = "limit: pretend wallet empty"
-        last = db.q("SELECT MAX(t) m FROM candidates WHERE token=?", (t,))[0]["m"]
-        if reason is None or not last or now_ts() - last > 4 * 3600:   # log each coin at most every 4h
-            db.x("INSERT INTO candidates(t, token, symbol, age_h, liq, vol24, h6, h24, rank, reason)"
-                 " VALUES(?,?,?,?,?,?,?,?,?,?)", (now_ts(), t, sym, info["age_h"], info["liq"], info["vol24"],
-                                                  info["h6"], info["h24"], info["rank"], reason or "BOUGHT"))
-        hard = reason and (reason.startswith("holder check") or reason.startswith("danger")
-                           or "print more" in reason or "freeze" in reason or "GoPlus" in reason)
-        if reason is None or hard:                     # shows up as a shooting star on D2
-            db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason, name)"
-                 " VALUES(?,?,?,?,?,?,?)", ("surv_a", t, sym, now_ts(),
-                                            "rejected" if reason else "bought", reason or "", pname))
-        if reason:
-            continue
-        for acct, tier in (("surv_a", "survA"), ("surv_b", "survB")):
-            trader.buy(acct, t, pair, tax, cost=SURV_BUY_USD, tier=tier)
-        SHADOW.pop(t, None)
-        buys_now += 1
-        notify(f"🟡 Survivor test: pretend-bought ${SURV_BUY_USD:.0f} of {sym} in Solana A and B "
-               f"(age {info['age_h']:.0f}h, pool ${info['liq']:,.0f}, +{info['h24']:.0f}% in 24h)")
-        time.sleep(0.5)
-    random_buys(db, trader, shelf, buys_now, notify)
-
-
-def random_buys(db, trader, shelf, n, notify):
-    """The yardstick: one random coin off the same shelf for every coin A and B bought this scan."""
-    held = {r["token"] for r in db.q("SELECT DISTINCT token FROM positions WHERE chain='surv_r'")}
-    pick_from = [t for t in shelf if t not in held]
-    for t in random.sample(pick_from, min(n, len(pick_from))):
-        if trader.cash("surv_r") < SURV_BUY_USD:
+            good.append(t)
+        else:
+            log_candidate(db, t, pair, info, reason)
+    if asked:
+        HEALTH.note("Safety checks (RugCheck)", dead < asked, notify)
+    if not good:
+        return
+    # step 2: fetch fresh prices for everything at once, check the rules again, buy at that moment
+    fresh = best_pairs("solana", set(good) | set(shelf))
+    with trader.lock:
+        if db.get("surv_start") != epoch or not is_survivor_mode(db):
             return
-        pair = shelf[t]
-        sym = trader.buy("surv_r", t, pair, 0, cost=SURV_BUY_USD, tier="survR")[0]
-        notify(f"🎲 Solana Random: pretend-bought ${SURV_BUY_USD:.0f} of {sym} – picked at random from "
-               f"{len(pick_from)} coins of the same age (the yardstick)")
+        bought = 0
+        for t in good:
+            pair = fresh.get(t)
+            if pair is None:
+                continue                             # no fresh price: try again next search
+            reason, info = survivor_rules(pair)
+            if reason is None:
+                db.x("INSERT OR IGNORE INTO qualified(token, t) VALUES(?,?)", (t, now_ts()))
+                if survivor_status(db)["today"] >= SURV_MAX_BUYS_DAY:
+                    reason = "limit: 6 buys in 24h"
+                elif trader.cash("surv_a") < SURV_BUY_USD or trader.cash("surv_b") < SURV_BUY_USD:
+                    reason = "limit: pretend wallet empty"
+                elif survivor_status(db)["buys"] >= SURV_TARGET_BUYS:
+                    reason = "limit: 100 coins reached"
+            sym = log_candidate(db, t, pair, info, reason)
+            if reason:
+                continue
+            for acct, tier in (("surv_a", "survA"), ("surv_b", "survB")):
+                trader.buy(acct, t, pair, 0, cost=SURV_BUY_USD, tier=tier)
+            bought += 1
+            notify(f"🟡 Survivor test: pretend-bought ${SURV_BUY_USD:.0f} of {sym} in Solana A and B "
+                   f"(age {info['age_h']:.0f}h, pool ${info['liq']:,.0f}, +{info['h24']:.0f}% in 24h)")
+        if bought:
+            random_picks({t: fresh[t] for t in set(shelf) | set(good)
+                          if t in fresh and on_shelf(survivor_rules(fresh[t])[1])}, bought)
+
+
+def on_shelf(info):
+    """Right age and pool size, whatever else is wrong with the coin: what a random picker could buy."""
+    return SURV_MIN_AGE_H <= info["age_h"] <= SURV_MAX_AGE_H and info["liq"] >= SURV_MIN_POOL_USD
+
+
+def log_candidate(db, t, pair, info, reason):
+    """Remember what happened to a coin (for /candidates and the shooting stars). Returns its symbol."""
+    sym = ((pair.get("baseToken") or {}).get("symbol") or "?")[:20]
+    pname = ((pair.get("baseToken") or {}).get("name") or "")[:40]
+    last = db.q("SELECT MAX(t) m FROM candidates WHERE token=?", (t,))[0]["m"]
+    if reason is None or not last or now_ts() - last > 4 * 3600:   # log each coin at most every 4h
+        db.x("INSERT INTO candidates(t, token, symbol, age_h, liq, vol24, h6, h24, rank, reason)"
+             " VALUES(?,?,?,?,?,?,?,?,?,?)", (now_ts(), t, sym, info["age_h"], info["liq"], info["vol24"],
+                                              info["h6"], info["h24"], info["rank"], reason or "BOUGHT"))
+    hard = reason and (reason.startswith("holder check") or reason.startswith("danger")
+                       or "print more" in reason or "freeze" in reason or "GoPlus" in reason)
+    if reason is None or hard:
+        db.x("INSERT OR IGNORE INTO seen(chain, token, symbol, first_seen, decision, reason, name)"
+             " VALUES(?,?,?,?,?,?,?)", ("surv_a", t, sym, now_ts(),
+                                        "rejected" if reason else "bought", reason or "", pname))
+    return sym
+
+
+# ---------------------------------------------------- the random yardstick --
+# Each time A and B buy, all 200 random runs buy too: same moment, same $10, same costs, same prices
+# afterwards, but the coin is drawn at random from every coin of the right age and pool size.
+# Each run is followed twice: with A's selling rules (to judge A) and with B's (to judge B).
+# Kept in a separate file so these pretend-pretend trades never mix with the real records.
+_RANDOM = {"trader": None, "t": 0.0, "stats": None}
+_RANDOM_LOCK = threading.RLock()
+
+
+def random_path():
+    return os.path.splitext(DB_PATH)[0] + "-random.db"
+
+
+def random_trader():
+    with _RANDOM_LOCK:
+        if _RANDOM["trader"] is None:
+            rdb = DB(random_path())
+            rdb.x("PRAGMA synchronous=OFF")
+            rdb.x("CREATE TABLE IF NOT EXISTS picks(run INTEGER, pos_a INTEGER, pos_b INTEGER)")
+            _RANDOM["trader"] = PaperTrader(rdb)
+            _RANDOM["trader"].quiet = True
+        return _RANDOM["trader"]
+
+
+def random_reset(stamp):
+    import shutil
+    rt = random_trader()
+    with rt.lock:
+        with rt.db.lock:
+            rt.db.conn.commit()
+            shutil.copyfile(random_path(), random_path().replace(".db", f"-backup-{stamp}.db"))
+        for table in ("positions", "fills", "picks"):
+            rt.db.x(f"DELETE FROM {table}")
+        rt.gone.clear()
+        rt.low.clear()
+        _RANDOM["stats"] = None
+
+
+def random_picks(shelf, n):
+    """Every random run buys n coins off the shelf, avoiding coins it already had while it can."""
+    if not shelf:
+        return
+    rt = random_trader()
+    with rt.lock:
+        ids = {}
+        for t, pair in shelf.items():
+            pos = []
+            for acct, tier in (("surv_a", "survA"), ("surv_b", "survB")):
+                rt.buy(acct, t, pair, 0, cost=SURV_BUY_USD, tier=tier)
+                pos.append(rt.db.q("SELECT MAX(id) m FROM positions")[0]["m"])
+            ids[t] = pos
+        had = {}
+        for row in rt.db.q("SELECT DISTINCT k.run, p.token FROM picks k JOIN positions p ON p.id=k.pos_a"):
+            had.setdefault(row["run"], set()).add(row["token"])
+        rows = []
+        for run in range(SURV_RANDOM_RUNS):
+            tokens = list(shelf)
+            random.shuffle(tokens)
+            tokens.sort(key=lambda t: t in had.get(run, ()))      # new coins first, otherwise random order
+            for i in range(n):
+                rows.append((run, *ids[tokens[i % len(tokens)]]))
+        with rt.db.lock:
+            rt.db.conn.executemany("INSERT INTO picks(run, pos_a, pos_b) VALUES(?,?,?)", rows)
+            rt.db.conn.commit()
+        _RANDOM["stats"] = None
+
+
+def random_stats():
+    """Profit/loss of every random run, per account. Remembered for 30 seconds."""
+    with _RANDOM_LOCK:
+        if _RANDOM["stats"] and now_ts() - _RANDOM["t"] < 30:
+            return _RANDOM["stats"]
+    rt = random_trader()
+    with rt.lock:
+        pl = {p["id"]: position_pl(p) for p in rt.db.q("SELECT * FROM positions")}
+        tot = {}
+        for k in rt.db.q("SELECT run, pos_a, pos_b FROM picks"):
+            a, b = tot.get(k["run"], (0.0, 0.0))
+            tot[k["run"]] = (a + pl.get(k["pos_a"], 0.0), b + pl.get(k["pos_b"], 0.0))
+        st = {"runs": len(tot), "surv_a": sorted(v[0] for v in tot.values()),
+              "surv_b": sorted(v[1] for v in tot.values())}
+        _RANDOM["stats"], _RANDOM["t"] = st, now_ts()
+    return st
+
+
+def random_verdict(rs, acct, total):
+    runs = rs[acct]
+    if not runs:
+        return {"beats": None, "beats_pct": None, "random_pct": 0.0}
+    beats = sum(1 for v in runs if total > v + 0.005)
+    return {"beats": beats, "beats_pct": round(beats / len(runs) * 100, 1),
+            "random_pct": round(runs[len(runs) // 2] / START_WALLET_USD * 100, 1)}
 
 
 def survivor_report(db):
@@ -1674,11 +1880,9 @@ def survivor_report(db):
            f"bought in last 24h: {st['today']}/{SURV_MAX_BUYS_DAY}",
            f"Coins that passed every rule so far: {st['qualified']}"
            + ("" if st["buying"] else "  |  🏁 buying has ended"), ""]
-    rp = [position_pl(p) for p in db.q("SELECT * FROM positions WHERE chain='surv_r'")]
-    r_total = sum(rp)
+    rs = random_stats()
     for acct, title in (("surv_a", "🅰️ Account A – old exits (2.1x / 3x / 4x, stop 0.6x)"),
-                        ("surv_b", "🅱️ Account B – 50% at 1.5x, trail rest 20%, stop 0.8x"),
-                        ("surv_r", "🎲 Random – random coins of the same age, A's exits (the yardstick)")):
+                        ("surv_b", "🅱️ Account B – 50% at 1.5x, trail rest 20%, stop 0.8x")):
         ps = db.q("SELECT * FROM positions WHERE chain=?", (acct,))
         pls = [position_pl(p) for p in ps]
         total = sum(pls)
@@ -1696,12 +1900,14 @@ def survivor_report(db):
         out += [title,
                 f"Worth ${worth:.2f} (started $500) → {sign(total)} ({pct:+.1f}%)",
                 f"Coins: {len(ps)} | won {wins} | lost {losses} | rugged {rugs} | 72h exits {timed} | holding {opn}"]
-        if acct == "surv_r":
-            out += ["Not trying to pass – A and B must beat it.", ""]
-            continue
-        ok4 = total > r_total
+        v = random_verdict(rs, acct, total)
         out += [f"{'✅' if ok1 else '❌'} up at least 10%   {'✅' if ok2 else '❌'} still positive without best coin ({sign(no_best)})"
-                f"   {'✅' if ok3 else '❌'} rugs ≤5% ({rug_pct:.0f}%)   {'✅' if ok4 else '❌'} beats Random ({sign(total - r_total)})"]
+                f"   {'✅' if ok3 else '❌'} rugs ≤5% ({rug_pct:.0f}%)"]
+        if v["beats"] is None:
+            out.append("🎲 random runs start with the next buy")
+        else:
+            out.append(f"{'✅' if v['beats_pct'] >= SURV_BEAT_PCT else '❌'} beats {v['beats']} of {rs['runs']} random runs "
+                       f"(needs {rs['runs'] * SURV_BEAT_PCT / 100:.0f}) – a typical random run is at {v['random_pct']:+.1f}%")
         if worth < SURV_LOW_WARN:
             out.append("⚠️ Below $400: this account can no longer pass, but keeps recording for the comparison.")
         out.append("")
@@ -1746,6 +1952,19 @@ def scan_once(db, trader, notify):
             time.sleep(0.5)
 
 
+def search_loop(db, trader, notify):
+    """Looks for new coins on its own, so the main loop never stops watching prices."""
+    while True:
+        try:
+            if is_survivor_mode(db):
+                survivor_scan(db, trader, notify)
+            else:
+                scan_once(db, trader, notify)
+        except Exception as e:
+            log.exception("search error: %s", type(e).__name__)
+        time.sleep(POLL_SECONDS)
+
+
 def main():
     db = DB(DB_PATH)
     load_settings(db)
@@ -1762,18 +1981,17 @@ def main():
     threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
     if is_survivor_mode(db):
         tg.send("🤖 StarRadar started – SURVIVOR TEST (pretend money): Solana coins 1-3 days old, "
-                "Solana A vs Solana B vs Random. Send /survivor for the scorecard, /help for commands.")
+                "Solana A vs Solana B vs 200 random runs. Send /survivor for the scorecard, /help for commands.")
     else:
         tg.send(f"🤖 Launch Hunter started (PRETEND money). Watching: "
                 f"{', '.join(CHAIN_NAMES.get(c, c) for c in CHAINS)}. Send /help for commands.")
     notify = tg.send if os.environ.get("NOTIFY_EVERY_TRADE", "1") == "1" else (lambda m: None)
+    threading.Thread(target=search_loop, args=(db, trader, notify), daemon=True).start()
     while True:
         try:
-            if is_survivor_mode(db):
-                survivor_scan(db, trader, notify)
-            else:
-                scan_once(db, trader, notify)
-            trader.update(notify)
+            asked, failed = refresh([trader, random_trader()], notify)
+            if asked:
+                HEALTH.note("Coin prices (DexScreener)", failed < asked, notify)
             trader.watch_stopped()
             snapshot(db)
             local = datetime.now(tz())
