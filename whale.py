@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Whale Watch: Telegram alerts and a live board for 6 public Hyperliquid wallets.
+"""Whale Watch: Telegram alerts and a live board for public Hyperliquid wallets.
 Watches only. It holds no wallet keys and cannot trade."""
 import json, logging, os, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +14,9 @@ WALLETS = [
     ("dip", "BTC buyer", "0x5d2822d7cf7f3aeefa3b92826645b5838b75caca"),
     ("eth", "ETH whale", "0xeeade075ad49c18774e0aee2443633389226ec4d"),
     ("flip", "BTC flipper", "0xf17ee7727b73d356efcca6156f96e0be27de1332"),
-    ("six", "Whale six", "0x020ca66c30bec2c4fe3861a94e4db4a498a35872"),
+    ("six", "Machi Big Brother", "0x020ca66c30bec2c4fe3861a94e4db4a498a35872"),
+    ("bobby", "BobbyBigSize", "0x7fdafde5cfb5465924316eced2d3715494c517d1"),
+    ("pension", "pension-usdt.eth", "0x0ddf9bae2af4b874b96d287a5ad42eb47138a902"),
 ]
 ACTIONS = {
     "Open Long": "opened or added to a LONG (bets the price goes up)",
@@ -94,6 +96,16 @@ def describe(name, state, keys):
     return f"🐋 {name}\n\n" + "\n\n".join(lines)
 
 
+def month_line(reply):
+    """The trader's own 30-day result, so nobody looks like a sure winner. Empty if it cannot be read."""
+    try:
+        month = dict(reply)["month"]["pnlHistory"]
+        pnl = float(month[-1][1])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ""
+    return f"\n30 days: {'lost' if pnl < 0 else 'made'} {money(abs(pnl))}"
+
+
 def board_row(name, reply):
     """(danger rank, text) for one trader."""
     if not isinstance(reply, dict) or not isinstance(reply.get("assetPositions"), list):
@@ -158,7 +170,7 @@ class Bot:
                 log.warning("%s: %s", w[1], type(e).__name__)
                 return False
 
-        with ThreadPoolExecutor(6) as pool:
+        with ThreadPoolExecutor(len(WALLETS)) as pool:
             answers = list(pool.map(get, WALLETS))
         for (wid, name, at), fills in zip(WALLETS, answers):
             if fills is None:  # first look, or paused: start from now, with no old trades
@@ -192,11 +204,16 @@ class Bot:
     def board_text(self):
         def row(w):
             try:
-                return board_row(w[1], ask({"type": "clearinghouseState", "user": w[2]}))
+                rank, text = board_row(w[1], ask({"type": "clearinghouseState", "user": w[2]}))
+                try:
+                    text += month_line(ask({"type": "portfolio", "user": w[2]}))
+                except (requests.RequestException, ValueError):
+                    pass  # the board is still useful without it
+                return rank, text
             except (requests.RequestException, ValueError, KeyError, TypeError) as e:
                 log.warning("board %s: %s", w[1], type(e).__name__)
                 return board_row(w[1], None)
-        with ThreadPoolExecutor(6) as pool:
+        with ThreadPoolExecutor(len(WALLETS)) as pool:
             rows = sorted(pool.map(row, WALLETS), key=lambda r: r[0])
         clock = time.strftime("%H:%M", time.gmtime(time.time() + 8 * HOUR))
         return ("🐋 Whale board\nClosest to liquidation first\n\n" + "\n\n".join(r[1] for r in rows)
@@ -228,7 +245,7 @@ class Bot:
         parts = (message.get("text") or "").split() or [""]
         cmd = parts[0].lower()
         if cmd == "/start":
-            self.say(f"Whale Watch is on. I will message you when one of 6 traders makes a trade of {money(self.s['min'])} "
+            self.say(f"Whale Watch is on. I will message you when one of {len(WALLETS)} traders makes a trade of {money(self.s['min'])} "
                      f"or more.\n\n{HELP}\n\nI only watch. I cannot trade or touch any wallet.")
             self.new_board()
         elif cmd == "/board":
