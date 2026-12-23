@@ -15,6 +15,7 @@ This file never touches a wallet, a private key or a seed phrase.
 
 import json
 import random
+import re
 import logging
 import os
 import sqlite3
@@ -1215,6 +1216,8 @@ class Telegram:
                             lines = ", ".join(f"{CHAIN_NAMES.get(r['chain'], r['chain'])} {r['n']}" for r in held)
                             self.send(f"⚠️ This sells ALL coins held right now ({lines}) at today's price.\n"
                                       "To confirm, send:  /sellall yes")
+                    elif cmd == "/whale":
+                        self.send(install_whale(self, msg))
                     elif cmd == "/update":
                         here = os.path.dirname(os.path.abspath(__file__))
                         self.send("⏳ Checking GitHub for a new version…")
@@ -1229,6 +1232,7 @@ class Telegram:
                             self.send("✅ New version downloaded. Restarting… (back in about 15 seconds; "
                                       "your records and settings are kept)")
                             self.offset_save(db)
+                            subprocess.run(["systemctl", "try-restart", "whalewatch"], capture_output=True, timeout=30)
                             threading.Timer(2.0, lambda: os._exit(0)).start()   # the server starts it again
                     elif cmd == "/startsurvivor":
                         parts = (msg.get("text") or "").split()
@@ -1311,11 +1315,66 @@ class Telegram:
                                   "/settings – see the settings\n/set name value – change one (e.g. /set pool 3000)\n"
                                   "/reset – start fresh: all accounts back to $500\n"
                                   "/update – download the newest version from GitHub\n"
+                                  "/whale – set up the Whale Watch alert bot\n"
                                   "/sellall – sell every coin held right now\n"
                                   "/sellallprofit – sell only the coins in profit")
             except Exception as e:  # keep listening no matter what
                 log.warning("telegram listen error: %s", type(e).__name__)
                 time.sleep(5)
+
+
+WHALE_UNIT = """[Unit]
+Description=Whale Watch (alerts only, cannot trade)
+After=network-online.target
+
+[Service]
+WorkingDirectory={here}
+EnvironmentFile={here}/.env
+EnvironmentFile={here}/whale.env
+ExecStart=/usr/bin/python3 {here}/whale.py
+Restart=always
+RestartSec=10
+MemoryMax=200M
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def install_whale(tg, msg, unit="/etc/systemd/system/whalewatch.service"):
+    """/whale TOKEN sets up the separate Whale Watch bot on this server. Returns the text to send."""
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    parts = (msg.get("text") or "").split()
+    if len(parts) != 2:
+        return "To set up Whale Watch, send:  /whale  then a space, then the NEW bot's token from BotFather."
+    token, chat = parts[1], (msg.get("chat") or {}).get("id")
+    try:  # take the token out of the chat history
+        requests.post(f"https://api.telegram.org/bot{tg.token}/deleteMessage",
+                      json={"chat_id": chat, "message_id": msg.get("message_id")}, timeout=15)
+    except requests.RequestException:
+        pass
+    if not re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,60}", token):
+        return "❌ That does not look like a bot token. Copy the whole line from BotFather and try again."
+    if token == TELEGRAM_TOKEN:
+        return "❌ That is this bot's own token. Whale Watch needs a NEW bot."
+    try:
+        me = requests.post(f"https://api.telegram.org/bot{token}/getMe", timeout=15).json()
+    except (requests.RequestException, ValueError):
+        return "❌ Could not reach Telegram. Please try again."
+    if not me.get("ok"):
+        return "❌ Telegram does not know that token. Copy it again from BotFather."
+    try:
+        fd = os.open(os.path.join(here, "whale.env"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"WHALE_TOKEN={token}\n")
+        with open(unit, "w") as f:
+            f.write(WHALE_UNIT.format(here=here))
+        for args in (["daemon-reload"], ["enable", "whalewatch"], ["restart", "whalewatch"]):
+            subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"❌ Whale Watch could not be set up ({type(e).__name__}). This bot is not affected."
+    return f"✅ Whale Watch is running. Now open @{me['result']['username']} and press Start."
 
 
 # --------------------------------------------------------------- dashboard --
