@@ -8,6 +8,7 @@ import requests
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "whale.json")
 MIN_DEFAULT, HOUR, QUIET, FAILS = 50000, 3600, 600, 15
+REST = 7 * 24 * HOUR  # a trader with no trade for 7 days rests, and the next big trade wakes them
 WALLETS = [
     ("hype", "HYPE whale", "0x082e843a431aef031264dc232693dd710aedca88"),
     ("bear", "BTC bear", "0x218a65e21eddeece7a9df38c6bbdd89f692b7da2"),
@@ -17,6 +18,10 @@ WALLETS = [
     ("six", "Machi Big Brother", "0x020ca66c30bec2c4fe3861a94e4db4a498a35872"),
     ("bobby", "BobbyBigSize", "0x7fdafde5cfb5465924316eced2d3715494c517d1"),
     ("pension", "pension-usdt.eth", "0x0ddf9bae2af4b874b96d287a5ad42eb47138a902"),
+    ("abraxas", "Abraxas Capital", "0xb83de012dba672c76a7dbbbf3e459cb59d7d6e36"),
+    ("loracle", "Loracle", "0x8def9f50456c6c4e37fa5d3d57f108ed23992dae"),
+    ("cbb", "CBB", "0x49e96e255ba418d08e66c35b588e2f2f3766e1d0"),
+    ("wynn", "James Wynn", "0x5078c2fbea2b2ad61bc840bc023e35fce56bedb6"),
 ]
 ACTIONS = {
     "Open Long": "opened or added to a LONG (bets the price goes up)",
@@ -73,7 +78,8 @@ def add_fills(state, fills, now):
         a["at"] = now
         a["liq"] = a["liq"] or bool(f.get("liquidation"))
         cursor = max(cursor, t)
-    return {"cursor": cursor, "acc": acc, "told": {k: t for k, t in state["told"].items() if now - t < QUIET}}
+    last = max(state["last"], cursor if cursor > state["cursor"] else 0)
+    return {"cursor": cursor, "last": last, "rest": state["rest"] or now - last / 1000 > REST, "acc": acc, "told": {k: t for k, t in state["told"].items() if now - t < QUIET}}
 
 
 def due(state, minimum):
@@ -82,7 +88,7 @@ def due(state, minimum):
 
 
 def describe(name, state, keys):
-    lines = []
+    lines = ["Back after at least 7 quiet days"] if state["rest"] else []
     for k in keys[:8]:
         a, (coin, way) = state["acc"][k], k.split("|", 1)
         s = f"{coin_name(coin)}: {ACTIONS.get(way, way)}\n{money(a['value'])} at about {price(a['value'] / a['size'])}"
@@ -107,12 +113,12 @@ def month_line(reply):
 
 
 def board_row(name, reply):
-    """(danger rank, text) for one trader."""
+    """(danger rank, text, money in longs, money in shorts) for one trader."""
     if not isinstance(reply, dict) or not isinstance(reply.get("assetPositions"), list):
-        return 1e9, f"{name}\nCould not be read this time"
+        return 1e9, f"{name}\nCould not be read this time", 0, 0
     ps = [a["position"] for a in reply["assetPositions"] if float(a["position"]["szi"])]
     if not ps:
-        return 1e8, f"{name}\nNo open bets"
+        return 1e8, f"{name}\nNo open bets", 0, 0
     ps.sort(key=lambda p: -float(p["positionValue"]))
     p = ps[0]
     size, value, pnl, liq = float(p["szi"]), float(p["positionValue"]), float(p["unrealizedPnl"]), float(p.get("liquidationPx") or 0)
@@ -123,7 +129,8 @@ def board_row(name, reply):
     text += "No liquidation price" if gap is None else f"{gap:.1f}% from liquidation{' ⚠️' if gap < 5 else ''}"
     if len(ps) > 1:
         text += f"\nplus {len(ps) - 1} smaller bet{'s' if len(ps) > 2 else ''}"
-    return (1e7 if gap is None else gap), text
+    longs, shorts = (sum(float(q["positionValue"]) for q in ps if (float(q["szi"]) > 0) == up) for up in (True, False))
+    return (1e7 if gap is None else gap), text, longs, shorts
 
 
 class Bot:
@@ -161,10 +168,9 @@ class Bot:
 
         def get(w):
             old = self.s["wallets"].get(w[0])
-            if not old or paused:
-                return None
+            start = old["cursor"] + 1 if old else int((now - REST) * 1000)  # the first look asks who traded in the last 7 days
             try:
-                fills = ask({"type": "userFillsByTime", "user": w[2], "startTime": old["cursor"] + 1, "aggregateByTime": True})
+                fills = ask({"type": "userFillsByTime", "user": w[2], "startTime": start, "aggregateByTime": True})
                 return fills if isinstance(fills, list) else False
             except (requests.RequestException, ValueError) as e:
                 log.warning("%s: %s", w[1], type(e).__name__)
@@ -173,10 +179,16 @@ class Bot:
         with ThreadPoolExecutor(len(WALLETS)) as pool:
             answers = list(pool.map(get, WALLETS))
         for (wid, name, at), fills in zip(WALLETS, answers):
-            if fills is None:  # first look, or paused: start from now, with no old trades
-                self.s["wallets"][wid] = {"cursor": int(now * 1000), "acc": {}, "told": {}}
-            elif fills is not False:
-                state = self.s["wallets"][wid] = add_fills(self.s["wallets"][wid], fills, now)
+            if fills is False:
+                continue
+            old = self.s["wallets"].get(wid)
+            if not old:  # start from now: old trades only tell whether this trader is resting
+                last = max((int(f["time"]) for f in fills), default=0)
+                self.s["wallets"][wid] = {"cursor": int(now * 1000), "last": last, "rest": not last, "acc": {}, "told": {}}
+            else:
+                state = self.s["wallets"][wid] = add_fills(old, fills, now)
+                if paused:
+                    state["acc"] = {}
                 keys = due(state, minimum)
                 if keys:
                     try:
@@ -188,12 +200,10 @@ class Bot:
                     for k in keys:
                         del state["acc"][k]
                         state["told"][k] = now
+                    state["rest"] = False
         self.save()
-        tried = [a for a in answers if a is not None]
-        if not tried:
-            return
         fails = self.s["fails"]
-        self.s["fails"] = 0 if any(a is not False for a in tried) else fails + 1
+        self.s["fails"] = 0 if any(a is not False for a in answers) else fails + 1
         self.save()
         # Silence must not look like "no trades".
         if self.s["fails"] == FAILS:
@@ -204,19 +214,24 @@ class Bot:
     def board_text(self):
         def row(w):
             try:
-                rank, text = board_row(w[1], ask({"type": "clearinghouseState", "user": w[2]}))
+                rank, text, longs, shorts = board_row(w[1], ask({"type": "clearinghouseState", "user": w[2]}))
+                if rank == 1e8 and self.s["wallets"].get(w[0], {}).get("rest"):
+                    return None, w[1], 0, 0  # resting, and nothing open. A quiet trader with an open bet stays on the board
                 try:
                     text += month_line(ask({"type": "portfolio", "user": w[2]}))
                 except (requests.RequestException, ValueError):
                     pass  # the board is still useful without it
-                return rank, text
+                return rank, text, longs, shorts
             except (requests.RequestException, ValueError, KeyError, TypeError) as e:
                 log.warning("board %s: %s", w[1], type(e).__name__)
                 return board_row(w[1], None)
         with ThreadPoolExecutor(len(WALLETS)) as pool:
-            rows = sorted(pool.map(row, WALLETS), key=lambda r: r[0])
+            found = list(pool.map(row, WALLETS))
+        rows, resting = sorted((r for r in found if r[0] is not None), key=lambda r: r[0]), [r[1] for r in found if r[0] is None]
         clock = time.strftime("%H:%M", time.gmtime(time.time() + 8 * HOUR))
-        return ("🐋 Whale board\nClosest to liquidation first\n\n" + "\n\n".join(r[1] for r in rows)
+        return ("🐋 Whale board\n" + f"Longs {money(sum(r[2] for r in rows))} · Shorts {money(sum(r[3] for r in rows))}\n"
+                + "Closest to liquidation first\n\n" + "\n\n".join(r[1] for r in rows)
+                + (f"\n\n💤 Resting, no trade for 7 days: {', '.join(resting)}" if resting else "")
                 + f"\n\nRead at {clock} Singapore time")
 
     def new_board(self):
