@@ -6,7 +6,7 @@ cd /opt/launchbot
 echo "== Installing what the bot needs (takes about 1 minute) =="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq python3 python3-requests git curl >/dev/null
+apt-get install -y -qq python3 python3-requests python3-websocket git curl >/dev/null
 
 if [ ! -f .env ]; then
   echo

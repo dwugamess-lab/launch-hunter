@@ -1294,7 +1294,8 @@ class Telegram:
                         self.send("Pretend wallets (cash left / total worth)\n" + "\n".join(
                             f"{w['name']}: ${w['cash']:.2f} / ${w['worth']:.2f}" for w in ws))
                     elif cmd == "/dashboard":
-                        self.send("Your live screen (keep this link private):\n" + dashboard_link(db))
+                        self.send("Your live screen (keep this link private):\n" + dashboard_link(db)
+                                  + "\n\nWhale Watch page (private too):\n" + dashboard_link(db).replace("/?key=", "/whale?key="))
                     elif cmd in ("/shadow", "/holders"):
                         self.send(shadow_report(db))
                     elif cmd in ("/dips", "/lows"):
@@ -1364,6 +1365,16 @@ def install_whale(tg, msg, unit="/etc/systemd/system/whalewatch.service"):
         return "❌ Could not reach Telegram. Please try again."
     if not me.get("ok"):
         return "❌ Telegram does not know that token. Copy it again from BotFather."
+    live = True
+    try:  # the live line needs one small add-on from Ubuntu. Without it the bot checks every minute
+        import importlib.util
+        if not importlib.util.find_spec("websocket"):
+            tg.send("⏳ Installing the live line. This can take 1 to 3 minutes…")
+            quiet = dict(capture_output=True, timeout=240, env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})
+            subprocess.run(["apt-get", "update", "-qq"], **quiet)
+            subprocess.run(["apt-get", "install", "-y", "-qq", "python3-websocket"], check=True, **quiet)
+    except (OSError, subprocess.SubprocessError):
+        live = False
     try:
         fd = os.open(os.path.join(here, "whale.env"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -1374,7 +1385,8 @@ def install_whale(tg, msg, unit="/etc/systemd/system/whalewatch.service"):
             subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         return f"❌ Whale Watch could not be set up ({type(e).__name__}). This bot is not affected."
-    return f"✅ Whale Watch is running. Now open @{me['result']['username']} and press Start."
+    return (f"✅ Whale Watch is running{'' if live else ' (checking once a minute, the live line could not be installed)'}. "
+            f"Now open @{me['result']['username']} and press Start.")
 
 
 # --------------------------------------------------------------- dashboard --
@@ -1598,6 +1610,12 @@ def start_dashboard(db):
                 return self._send(200, json.dumps(public_data(db)).encode(), "application/json")
             if parse_qs(u.query).get("key", [""])[0] != key:
                 return self._send(403, b"Wrong or missing key", "text/plain")
+            if u.path == "/whale":
+                with open(os.path.join(here, "whale.html"), "rb") as f:
+                    return self._send(200, f.read(), "text/html; charset=utf-8")
+            if u.path == "/whale/api":
+                import perp
+                return self._send(200, json.dumps({"jupiter": perp.Test(os.path.join(here, "perp.json"), None).data()}).encode(), "application/json")
             if u.path == "/api/data":
                 return self._send(200, json.dumps(dashboard_data(db)).encode(), "application/json")
             if u.path in ("/", "/index.html"):
@@ -1608,6 +1626,11 @@ def start_dashboard(db):
     srv = ThreadingHTTPServer(("0.0.0.0", DASHBOARD_PORT), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     log.info("Dashboard: %s", dashboard_link(db))
+    try:  # the Whale Watch bot reads its page link here
+        with os.fdopen(os.open(os.path.join(here, "whale.link"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(dashboard_link(db).replace("/?key=", "/whale?key="))
+    except OSError as e:
+        log.warning("whale.link: %s", type(e).__name__)
     return srv
 
 

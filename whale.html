@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Whale Watch</title>
+<style>
+  /* Drawn like a sea chart: pale water, buff land, and magenta kept for hazards only. */
+  :root { --water:#e3edf0; --shoal:#cfe0e6; --land:#faf5e6; --ink:#14303f; --soft:#4a6675; --line:#a9c0ca; --long:#14607a; --short:#8a5a12; --hazard:#a81d63; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--water); color:var(--ink); font:15px/1.4 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; min-height:100vh; }
+  .num, h1, .side, .big { font-family:Bahnschrift,"DIN Alternate","Segoe UI",sans-serif; font-variant-numeric:tabular-nums; }
+  .wrap { max-width:1360px; margin:0 auto; padding:24px 28px 32px; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px; }
+  h1 { font-size:28px; font-weight:600; letter-spacing:-.01em; }
+  #status { color:var(--soft); margin-right:auto; }
+  #status.bad { color:var(--hazard); font-weight:600; }
+  button, select { font:inherit; color:var(--ink); background:var(--land); border:1px solid var(--ink); border-radius:6px; padding:7px 14px; cursor:pointer; }
+  button.main { background:var(--ink); color:#fff; }
+  button:hover, select:hover { box-shadow:0 0 0 2px var(--line); }
+  :focus-visible { outline:3px solid var(--long); outline-offset:2px; }
+  label { display:flex; align-items:center; gap:8px; }
+  #totals { margin:22px 0; }
+  .bar { display:flex; height:18px; gap:3px; }
+  .bar i { display:block; min-width:4px; transition:flex-grow .6s; }
+  .bar .l { background:var(--long); } .bar .s { background:repeating-linear-gradient(135deg,var(--short) 0 5px,#b98a3e 5px 8px); }
+  .ends { display:flex; justify-content:space-between; margin-bottom:6px; }
+  .big { font-size:22px; font-weight:600; }
+  main { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr); gap:28px; align-items:start; }
+  h2 { font-size:17px; font-weight:600; } .hint { color:var(--soft); font-size:14px; margin-bottom:10px; }
+  .row { display:grid; grid-template-columns:minmax(150px,1fr) minmax(170px,1.15fr) minmax(170px,1.2fr); gap:4px 20px; padding:13px 0; border-top:1px solid var(--line); }
+  .row a { color:inherit; font-weight:600; text-decoration-color:var(--line); text-underline-offset:3px; }
+  .sub { color:var(--soft); font-size:14px; }
+  .side { font-weight:600; } .long { color:var(--long); } .short { color:var(--short); }
+  .gauge { height:10px; background:var(--shoal); margin:6px 0 4px; position:relative; }
+  .gauge i { position:absolute; inset:0 auto 0 0; background:var(--soft); }
+  .danger .gauge i { background:var(--hazard); } .danger .gap { color:var(--hazard); font-weight:600; }
+  #rest { border-top:1px solid var(--line); padding-top:13px; color:var(--soft); }
+  aside { background:var(--land); border:1px solid var(--line); border-radius:8px; padding:18px 20px 6px; }
+  #feed { max-height:68vh; overflow:auto; scrollbar-width:thin; }
+  .move { border-top:1px solid #ddd3b5; padding:11px 0; display:grid; grid-template-columns:1fr auto; gap:2px 12px; }
+  .move .when { color:var(--soft); font-size:14px; white-space:nowrap; }
+  .move.fresh .who::before { content:"New"; background:var(--ink); color:#fff; font-size:12px; border-radius:4px; padding:1px 6px; margin-right:7px; }
+  .who { font-weight:600; } .move .num { font-weight:600; text-align:right; }
+  .none { padding:20px 0; color:var(--soft); }
+  #jup { margin-top:34px; border-top:2px solid var(--ink); padding-top:16px; }
+  .test { display:grid; grid-template-columns:minmax(230px,1fr) minmax(0,2.2fr); gap:14px 32px; align-items:start; }
+  .test .big { font-size:30px; } .test dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin-top:12px; } .test dt { font-weight:600; } .test dd { margin:0; }
+  .test svg { width:100%; height:auto; display:block; } .test svg text { font:13px "Segoe UI",system-ui,sans-serif; fill:var(--soft); }
+  footer { color:var(--soft); font-size:14px; margin-top:26px; max-width:75ch; }
+  @media (max-width:900px) { main, .test { grid-template-columns:1fr; } #feed { max-height:none; } .wrap { padding:18px 16px; } }
+  @media (max-width:560px) { .row { grid-template-columns:1fr; } .test svg text { font-size:22px; } }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Whale Watch</h1>
+    <span id="status" role="status">Reading the wallets…</span>
+    <label>Show trades from <select id="min"><option value="50000">$50K</option><option value="100000">$100K</option><option value="250000">$250K</option><option value="1000000">$1M</option><option value="5000000">$5M</option></select></label>
+    <button id="alerts" class="main">Turn on sound</button>
+  </header>
+  <section id="totals" aria-label="Total bets"></section>
+  <main>
+    <section><h2>Traders</h2><p class="hint">Closest to being wiped out (liquidated) first</p><div id="traders"></div><p id="rest" hidden></p></section>
+    <aside><h2>Latest big trades</h2><p class="hint" id="feedhint"></p><div id="feed"></div></aside>
+  </main>
+  <section id="jup"><h2>Jupiter test, pretend money</h2><p class="hint">Your five averages on 4-hour prices, no borrowing</p><div id="test" class="test"><p class="none">Reading the test…</p></div></section>
+  <footer>Long means betting the price goes up. Short means betting it goes down. This page only looks at public wallets on Hyperliquid: it cannot trade and is not connected to any wallet of yours. The Jupiter test uses pretend money, with fees and borrowing cost estimated. By the time a trade shows here, the price may already have moved.</footer>
+</div>
+<script>
+"use strict";
+const WALLETS = [
+  ["HYPE whale", "0x082e843a431aef031264dc232693dd710aedca88"], ["BTC bear", "0x218a65e21eddeece7a9df38c6bbdd89f692b7da2"],
+  ["BTC buyer", "0x5d2822d7cf7f3aeefa3b92826645b5838b75caca"], ["ETH whale", "0xeeade075ad49c18774e0aee2443633389226ec4d"],
+  ["BTC flipper", "0xf17ee7727b73d356efcca6156f96e0be27de1332"], ["Machi Big Brother", "0x020ca66c30bec2c4fe3861a94e4db4a498a35872"],
+  ["BobbyBigSize", "0x7fdafde5cfb5465924316eced2d3715494c517d1"], ["pension-usdt.eth", "0x0ddf9bae2af4b874b96d287a5ad42eb47138a902"],
+  ["Abraxas Capital", "0xb83de012dba672c76a7dbbbf3e459cb59d7d6e36"], ["Loracle", "0x8def9f50456c6c4e37fa5d3d57f108ed23992dae"],
+  ["CBB", "0x49e96e255ba418d08e66c35b588e2f2f3766e1d0"], ["James Wynn", "0x5078c2fbea2b2ad61bc840bc023e35fce56bedb6"],
+].map(([name, at]) => ({ name, at, cursor: 0, last: 0, looked: false, pos: null, month: null, moves: [] }));
+const MIN = 60e3, DAY = 864e5, JOIN = 10 * MIN; // trades of one kind less than 10 minutes apart count as one
+const $ = id => document.getElementById(id), started = Date.now();
+let min = 50000, on = false, sound = null, lastGood = 0, round = 0, unseen = 0, busy = false;
+try { min = +localStorage.getItem("whale-min") || min; } catch {}
+$("min").value = String(min); if (!$("min").value) { min = 50000; $("min").value = "50000"; }
+
+const ask = async body => {
+  const r = await fetch("https://api.hyperliquid.xyz/info", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error("status " + r.status);
+  return r.json();
+};
+const money = v => { const a = Math.abs(v); return "$" + (a >= 999.5e6 ? (a / 1e9).toFixed(2) + "B" : a >= 999.5e3 ? (a / 1e6).toFixed(a >= 1e8 ? 0 : 1) + "M" : a >= 1e3 ? (a / 1e3).toFixed(0) + "K" : a.toFixed(0)); };
+const price = v => "$" + (v >= 1000 ? Math.round(v).toLocaleString("en") : v >= 1 ? v.toFixed(2) : v.toPrecision(3));
+const coin = c => c.startsWith("@") ? "spot token " + c : c.split(":").pop();
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const WORDS = { "Open Long": ["Added to long", "long"], "Open Short": ["Added to short", "short"], "Close Long": ["Closed long", "long"], "Close Short": ["Closed short", "short"], "Long > Short": ["Flipped long to short", "short"], "Short > Long": ["Flipped short to long", "long"], Buy: ["Bought", ""], Sell: ["Sold", ""] };
+
+function addFills(w, fills) {
+  for (const f of fills) {
+    const time = +f.time, value = f.px * f.sz;
+    if (time <= w.cursor || !(value > 0)) continue;
+    let m = w.moves.find(m => m.coin === f.coin && m.dir === f.dir && time - m.end <= JOIN);
+    if (!m) w.moves.unshift(m = { w, coin: f.coin, dir: f.dir, start: time, end: time, value: 0, size: 0, pnl: 0, liq: false, told: false });
+    m.end = time; m.value += value; m.size += +f.sz; m.pnl += +f.closedPnl || 0; m.liq ||= !!f.liquidation;
+  }
+  if (fills.length) w.cursor = w.last = Math.max(w.cursor, ...fills.map(f => +f.time));
+  w.moves = w.moves.filter(m => Date.now() - m.end < DAY);
+}
+async function read(w) {
+  const jobs = [ask({ type: "clearinghouseState", user: w.at }).then(s => {
+    if (!Array.isArray(s?.assetPositions)) throw new Error("odd answer");
+    w.pos = s.assetPositions.map(a => a.position).filter(p => +p.szi).sort((a, b) => b.positionValue - a.positionValue);
+  }), (async () => {
+    if (!w.looked) { // first look: the last 24 hours fill the list; if there are none, was there any trade in 7 days?
+      w.cursor = Date.now() - DAY;
+    }
+    for (let page = 0; page < 5; page++) { // 2000 trades at most come in one answer
+      const fills = await ask({ type: "userFillsByTime", user: w.at, startTime: w.cursor + 1, aggregateByTime: true });
+      if (!Array.isArray(fills)) throw new Error("odd answer");
+      addFills(w, fills.sort((a, b) => a.time - b.time));
+      if (fills.length < 2000) break;
+    }
+    if (!w.looked && !w.last) {
+      const old = await ask({ type: "userFillsByTime", user: w.at, startTime: Date.now() - 7 * DAY, aggregateByTime: true });
+      w.last = Math.max(0, ...old.map(f => +f.time));
+    }
+    w.looked = true;
+  })()];
+  if (round % 10 === 0) jobs.push(ask({ type: "portfolio", user: w.at }).then(p => { w.month = +Object.fromEntries(p).month.pnlHistory.at(-1)[1]; }).catch(() => {}));
+  const done = await Promise.allSettled(jobs);
+  return w.ok = done[0].status === "fulfilled" && done[1].status === "fulfilled";
+}
+async function tick() {
+  if (busy) return;
+  busy = true;
+  try {
+    const good = await Promise.all(WALLETS.map(read));
+    if (good.some(Boolean)) lastGood = Date.now();
+    round++;
+    announce();
+  } finally { busy = false; }
+  draw();
+}
+
+const big = () => WALLETS.flatMap(w => w.moves).filter(m => m.value >= min).sort((a, b) => b.end - a.end);
+function announce() {
+  const fresh = big().filter(m => !m.told && m.end > started);
+  if (!fresh.length) return;
+  fresh.forEach(m => m.told = true);
+  if (document.hidden) unseen += fresh.length;
+  if (!on) return;
+  chime();
+}
+function chime() {
+  if (!sound) return;
+  [[660, 0], [880, .18]].forEach(([hz, at]) => {
+    const o = sound.createOscillator(), g = sound.createGain(), t = sound.currentTime + at;
+    o.frequency.value = hz; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + .5);
+    o.connect(g).connect(sound.destination); o.start(t); o.stop(t + .55);
+  });
+}
+
+const ago = t => { const n = Math.max(0, Math.round((Date.now() - t) / MIN)); return n < 1 ? "just now" : n < 60 ? n + " min ago" : Math.floor(n / 60) + " h ago"; };
+function draw() {
+  const late = Date.now() - lastGood > 3 * MIN, missed = WALLETS.filter(w => w.ok === false).length, s = $("status");
+  s.className = late ? "bad" : "";
+  const at = lastGood && new Date(lastGood).toLocaleTimeString("en-SG", { hour: "numeric", minute: "2-digit" });
+  s.textContent = !lastGood ? (round ? "No answer from Hyperliquid. Trying again every minute." : "Reading the wallets…") : late ? `No new data since ${at}. Trying again every minute.` : `Live, updated ${at}` + (missed ? `. ${missed} trader${missed > 1 ? "s" : ""} could not be read this time` : "");
+  document.title = (unseen ? `(${unseen}) ` : "") + "Whale Watch";
+  if (!lastGood) return;
+
+  const all = WALLETS.flatMap(w => w.pos ?? []), sum = up => all.filter(p => (p.szi > 0) === up).reduce((n, p) => n + +p.positionValue, 0), L = sum(true), S = sum(false);
+  const ends = el("div", "ends"), a = el("span"), b = el("span"); a.append(el("span", "big long", money(L)), " in longs"); b.append("in shorts ", el("span", "big short", money(S))); ends.append(a, b);
+  const bar = el("div", "bar"), l = el("i", "l"), r = el("i", "s"); l.style.flexGrow = L || 1; r.style.flexGrow = S || 1; bar.append(l, r);
+  $("totals").replaceChildren(ends, bar);
+
+  const gap = w => { const p = w.pos?.[0]; if (!p) return w.pos ? 1e6 : 1e7; const now = p.positionValue / Math.abs(p.szi), q = +p.liquidationPx; return q > 0 ? Math.abs(now - q) / now * 100 : 1e5; };
+  const rests = w => w.looked && w.pos && !w.pos.length && Date.now() - w.last > 7 * DAY;
+  $("traders").replaceChildren(...WALLETS.filter(w => !rests(w)).sort((a, b) => gap(a) - gap(b)).map(w => {
+    const p = w.pos?.[0], g = gap(w), row = el("div", "row" + (g < 5 ? " danger" : "")), one = el("div"), two = el("div"), three = el("div"), link = el("a", "", w.name);
+    link.href = "https://hypurrscan.io/address/" + w.at; link.target = "_blank"; link.rel = "noopener";
+    one.append(link, el("div", "sub", w.month == null ? "" : `30 days: ${w.month < 0 ? "lost" : "made"} ${money(w.month)}`));
+    if (!p) two.append(el("div", "sub", w.pos ? "No open bets" : "Could not be read yet"));
+    else {
+      two.append(el("div", "side " + (p.szi > 0 ? "long" : "short"), `${p.szi > 0 ? "Long" : "Short"} ${coin(p.coin)} ${money(p.positionValue)}`), el("div", "sub", `${p.unrealizedPnl < 0 ? "down" : "up"} ${money(p.unrealizedPnl)}` + (w.pos.length > 1 ? `, plus ${w.pos.length - 1} smaller bet${w.pos.length > 2 ? "s" : ""}` : "")));
+      if (g < 1e5) { const bar = el("div", "gauge"), f = el("i"); f.style.width = Math.max(1, Math.min(100, g)) + "%"; bar.append(f); three.append(bar, el("div", "sub gap", `Price is ${g.toFixed(1)}% from wiping this bet out`)); }
+      else three.append(el("div", "sub", "No wipe-out price"));
+    }
+    row.append(one, two, three); return row;
+  }));
+  const quiet = WALLETS.filter(rests).map(w => w.name); $("rest").hidden = !quiet.length; $("rest").textContent = `Resting, no trade for 7 days: ${quiet.join(", ")}. They come back by themselves when they trade.`;
+
+  $("feedhint").textContent = `${money(min)} or more, last 24 hours`;
+  const moves = big().slice(0, 100);
+  $("feed").replaceChildren(...(moves.length ? moves.map(m => {
+    const [say, tone] = WORDS[m.dir] ?? [m.dir, ""], e = el("div", "move" + (m.end > started && Date.now() - m.end < 15 * MIN ? " fresh" : ""));
+    e.append(el("div", "who", m.w.name), el("div", "when", ago(m.end)), el("div", tone, `${say}, ${coin(m.coin)}` + (m.liq ? " (forced)" : "")), el("div", "num", money(m.value)));
+    if (Math.abs(m.pnl) >= 1000) e.append(el("div", "sub", `${m.pnl < 0 ? "Loss" : "Profit"} taken: ${money(m.pnl)}`));
+    return e;
+  }) : [el("p", "none", "No trades this big in the last 24 hours.")]));
+}
+
+$("min").onchange = e => { min = +e.target.value; try { localStorage.setItem("whale-min", min); } catch {} big().forEach(m => m.told = true); draw(); };
+$("alerts").onclick = async () => {
+  on = !on;
+  if (on) { sound ??= new AudioContext(); await sound.resume(); chime(); }
+  $("alerts").textContent = on ? "Sound on. Turn off" : "Turn on sound"; $("alerts").className = on ? "" : "main";
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { unseen = 0; draw(); if (Date.now() - lastGood > MIN) tick(); } });
+
+const usd = v => "$" + v.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), pct = v => (v < 0 ? "−" : "+") + Math.abs(v * 100).toFixed(1) + "%";
+async function jupiter() {
+  let j;
+  try { const r = await fetch("/whale/api" + location.search, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw 0; j = (await r.json()).jupiter; }
+  catch { if (!$("test").dataset.ok) $("test").replaceChildren(el("p", "none", "The test could not be read. Trying again in 5 minutes.")); return; }
+  if (!j) { $("test").replaceChildren(el("p", "none", "The test starts when Whale Watch is set up in Telegram.")); return; }
+  $("test").dataset.ok = 1;
+  const c = j.curve, end = c.at(-1), me = end ? end[1] : j.start, left = el("div"), dl = el("dl"), day = Math.floor((j.bar - j.started) / DAY);
+  left.append(el("div", "big", usd(me)), el("div", "sub", `Started with ${usd(j.start)}. ${j.done ? "Finished" : `Day ${day} of ${j.days}`}`));
+  for (const [name, a] of Object.entries(j.acc)) {
+    const now = j.price[name], dd = el("dd", a.side ? "side " + (a.side > 0 ? "long" : "short") : "sub", a.side ? `${a.side > 0 ? "Long" : "Short"} from ${price(a.entry)}, ${pct(a.side * (now / a.entry - 1))}` : "Waiting, no bet open");
+    dl.append(el("dt", "", name), dd);
+  }
+  left.append(dl, el("p", "sub", `${j.count} finished bet${j.count === 1 ? "" : "s"}, ${j.wins} made money.` + (end && j.count ? ` Ahead of ${Math.round(end[5] * 100)}% of random traders. To pass, it must make money and be ahead of 95% on day ${j.days}.` : "")));
+  left.lastChild.style.marginTop = "12px";
+  const right = el("div");
+  if (c.length < 2) right.append(el("p", "none", "The chart appears after the first two 4-hour checks."));
+  else {
+    const X = 700, Y = 260, all = c.flatMap(p => [p[1], p[2], p[4]]).concat(j.start), lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * .08 || 1;
+    const x = t => 8 + (t - c[0][0]) / (end[0] - c[0][0]) * (X - 90), y = v => 10 + (hi + pad - v) / (hi - lo + 2 * pad) * (Y - 40), path = (k, p = c) => p.map(q => x(q[0]).toFixed(1) + " " + y(q[k]).toFixed(1)).join("L");
+    const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg"), add = (tag, o, text) => { const e = document.createElementNS(ns, tag); for (const k in o) e.setAttribute(k, o[k]); if (text) e.textContent = text; svg.append(e); };
+    svg.setAttribute("viewBox", `0 0 ${X} ${Y}`); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `Account ${usd(me)}, random traders between ${usd(end[2])} and ${usd(end[4])}`);
+    add("path", { d: "M" + path(4) + "L" + path(2, [...c].reverse()) + "Z", fill: "var(--shoal)" });
+    add("line", { x1: 8, x2: X - 82, y1: y(j.start), y2: y(j.start), stroke: "var(--soft)", "stroke-dasharray": "3 5" });
+    add("path", { d: "M" + path(1), fill: "none", stroke: "var(--ink)", "stroke-width": 2.5, "stroke-linejoin": "round" });
+    add("circle", { cx: x(end[0]), cy: y(me), r: 4, fill: "var(--ink)" });
+    const far = Math.abs(y(me) - y(j.start)) > 16; add("text", { x: X - 76, y: y(me) + 5, style: "fill:var(--ink);font-weight:600" }, "$" + Math.round(me).toLocaleString("en")); if (far) add("text", { x: X - 76, y: y(j.start) + 5 }, "$" + j.start.toLocaleString("en"));
+    const date = t => new Date(t).toLocaleDateString("en-SG", { day: "numeric", month: "short" }); add("text", { x: 8, y: Y - 6 }, date(c[0][0])); add("text", { x: X - 82, y: Y - 6, "text-anchor": "end" }, date(end[0]));
+    right.append(svg, el("p", "sub", "Dark line: the test. Pale band: where most of the 200 random traders are. Dotted line: the start."));
+  }
+  $("test").replaceChildren(left, right);
+}
+jupiter(); setInterval(jupiter, 5 * MIN);
+tick(); setInterval(tick, MIN); setInterval(draw, 30e3);
+</script>
+</body>
+</html>

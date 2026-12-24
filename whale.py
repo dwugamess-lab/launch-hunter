@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Whale Watch: Telegram alerts and a live board for public Hyperliquid wallets.
+A live line tells at once when one of LIVE trades; every trader is also checked each minute, so a lost line loses nothing.
 Watches only. It holds no wallet keys and cannot trade."""
 import json, logging, os, threading, time
 from concurrent.futures import ThreadPoolExecutor
 import requests
+import perp
+try:
+    import websocket  # the live line. Without it, every trader is checked once a minute
+except ImportError:
+    websocket = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(HERE, "whale.json")
@@ -23,6 +29,9 @@ WALLETS = [
     ("cbb", "CBB", "0x49e96e255ba418d08e66c35b588e2f2f3766e1d0"),
     ("wynn", "James Wynn", "0x5078c2fbea2b2ad61bc840bc023e35fce56bedb6"),
 ]
+POLLED = ("loracle", "cbb")  # Hyperliquid allows 10 wallets on a live line, so the two quietest are checked each minute
+LIVE = [w for w in WALLETS if w[0] not in POLLED]
+LINK = os.path.join(HERE, "whale.link")  # written by Launch Hunter, which serves the page
 ACTIONS = {
     "Open Long": "opened or added to a LONG (bets the price goes up)",
     "Open Short": "opened or added to a SHORT (bets the price goes down)",
@@ -30,7 +39,7 @@ ACTIONS = {
     "Long > Short": "FLIPPED from long to short", "Short > Long": "FLIPPED from short to long",
     "Buy": "bought", "Sell": "sold",
 }
-HELP = ("What you can send me:\n/board – show the live board\n/min 100000 – only alert on trades of $100,000 or more\n"
+HELP = ("What you can send me:\n/dashboard – your private link to the full page\n/board – show the live board here\n/jupiter – the pretend-money Jupiter test\n/min 100000 – only alert on trades of $100,000 or more\n"
         "/pause – stop alerts\n/resume – start alerts again")
 log = logging.getLogger("whale")
 
@@ -143,6 +152,8 @@ class Bot:
             self.s = {}
         for k, v in {"wallets": {}, "min": MIN_DEFAULT, "paused": False, "board": None, "fails": 0, "offset": 0}.items():
             self.s.setdefault(k, v)
+        self.bell, self.rung, self.heard, self.line = threading.Event(), {}, {}, False
+        self.test = perp.Test(os.path.join(os.path.dirname(path), "perp.json"), self.say)
 
     def save(self):
         with self.lock:
@@ -162,8 +173,70 @@ class Bot:
     def say(self, text, **more):
         return self.tg("sendMessage", chat_id=self.owner, text=text, **more)
 
-    def watch(self):
+    def hear(self, text):
+        """One message from the live line. It only rings the bell: the trades themselves are then read the usual way."""
+        m = json.loads(text)
+        d = m.get("data")
+        if m.get("channel") != "userFills" or not isinstance(d, dict) or d.get("isSnapshot"):
+            return
+        w = next((w for w in LIVE if w[2] == str(d.get("user")).lower()), None)
+        if not w:
+            return
+        with self.lock:
+            value = self.heard[w[0]] = self.heard.get(w[0], 0) + sum(float(f["px"]) * float(f["sz"]) for f in d.get("fills", []))
+        waiting = max((a["value"] for a in list(self.s["wallets"].get(w[0], {}).get("acc", {}).values())), default=0)
+        if value + waiting >= self.s["min"]:
+            self.rung.setdefault(w[0], time.time())
+            self.bell.set()
+
+    def stay_on_line(self):
+        while True:
+            ws = None
+            try:
+                ws = websocket.create_connection("wss://api.hyperliquid.xyz/ws", timeout=20)
+                for w in LIVE:
+                    ws.send(json.dumps({"method": "subscribe", "subscription": {"type": "userFills", "user": w[2], "aggregateByTime": True}}))
+                ping, seen = time.time(), time.time()
+                while time.time() - seen < 90:  # a ping gets an answer, so 90 silent seconds mean a dead line
+                    if time.time() - ping > 30:
+                        ws.send('{"method":"ping"}')
+                        ping = time.time()
+                    try:
+                        text = ws.recv()
+                    except websocket.WebSocketTimeoutException:
+                        continue
+                    if not text:
+                        break
+                    seen, self.line = time.time(), True
+                    self.hear(text)
+            except Exception as e:  # reconnect no matter what
+                log.warning("live line: %s", type(e).__name__)
+            self.line = False
+            try:
+                ws and ws.close()
+            except Exception:
+                pass
+            time.sleep(15)
+
+    def answer_bell(self, last):
+        """Reads the traders that rang, each at most once in 15 seconds. Returns the seconds to wait before looking again."""
+        now, soon = time.time(), 60
+        for w in LIVE:
+            if w[0] in self.rung:
+                wait = max(self.rung[w[0]] + 1, last.get(w[0], 0) + 15) - now
+                if wait <= 0:
+                    del self.rung[w[0]]
+                    last[w[0]] = now
+                    self.watch([w])
+                else:
+                    soon = min(soon, wait)
+        return soon
+
+    def watch(self, wallets=WALLETS):
         now = time.time()
+        with self.lock:
+            for w in wallets:
+                self.heard.pop(w[0], None)
         minimum, paused = self.s["min"], self.s["paused"]
 
         def get(w):
@@ -176,9 +249,9 @@ class Bot:
                 log.warning("%s: %s", w[1], type(e).__name__)
                 return False
 
-        with ThreadPoolExecutor(len(WALLETS)) as pool:
-            answers = list(pool.map(get, WALLETS))
-        for (wid, name, at), fills in zip(WALLETS, answers):
+        with ThreadPoolExecutor(len(wallets)) as pool:
+            answers = list(pool.map(get, wallets))
+        for (wid, name, at), fills in zip(wallets, answers):
             if fills is False:
                 continue
             old = self.s["wallets"].get(wid)
@@ -202,6 +275,8 @@ class Bot:
                         state["told"][k] = now
                     state["rest"] = False
         self.save()
+        if wallets is not WALLETS:
+            return
         fails = self.s["fails"]
         self.s["fails"] = 0 if any(a is not False for a in answers) else fails + 1
         self.save()
@@ -261,10 +336,18 @@ class Bot:
         cmd = parts[0].lower()
         if cmd == "/start":
             self.say(f"Whale Watch is on. I will message you when one of {len(WALLETS)} traders makes a trade of {money(self.s['min'])} "
-                     f"or more.\n\n{HELP}\n\nI only watch. I cannot trade or touch any wallet.")
+                     f"or more.\n\n{HELP}\n\nI only watch. I cannot trade or touch any wallet. The Jupiter test uses pretend money.")
             self.new_board()
         elif cmd == "/board":
             self.new_board()
+        elif cmd == "/dashboard":
+            try:
+                with open(LINK) as f:
+                    self.say("Your Whale Watch page. Keep this link private:\n" + f.read().strip())
+            except OSError:
+                self.say("The page is not ready yet. Send /dashboard to your Launch Hunter bot instead.")
+        elif cmd == "/jupiter":
+            self.say(self.test.text())
         elif cmd == "/min":
             try:
                 n = float(parts[1].replace("$", "").replace(",", ""))
@@ -296,16 +379,28 @@ class Bot:
 
     def run(self):
         threading.Thread(target=self.listen, daemon=True).start()
-        minute = 0
+        if websocket:
+            threading.Thread(target=self.stay_on_line, daemon=True).start()
+        else:
+            log.warning("no live line: python3-websocket is not installed")
+        minute, last = 0, {}
         while True:
             start = time.time()
-            for job in [self.watch] + ([self.refresh_board] if minute % 5 == 0 else []):
+            for job in [self.watch, self.test.tick] + ([self.refresh_board] if minute % 5 == 0 else []):
                 try:
                     job()
                 except Exception as e:
                     log.warning("%s: %s", job.__name__, e if isinstance(e, TgError) else type(e).__name__)
             minute += 1
-            time.sleep(max(5, 60 - (time.time() - start)))
+            soon = 5
+            while time.time() - start < 60:
+                self.bell.wait(max(0.2, min(soon, 60 - (time.time() - start))))
+                self.bell.clear()
+                try:
+                    soon = self.answer_bell(last)
+                except Exception as e:
+                    soon = 5
+                    log.warning("bell: %s", e if isinstance(e, TgError) else type(e).__name__)
 
 
 if __name__ == "__main__":
