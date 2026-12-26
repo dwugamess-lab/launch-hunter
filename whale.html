@@ -184,7 +184,7 @@ function draw() {
     one.append(link, el("div", "sub", w.month == null ? "" : `30 days: ${w.month < 0 ? "lost" : "made"} ${money(w.month)}`));
     if (!p) two.append(el("div", "sub", w.pos ? "No open bets" : "Could not be read yet"));
     else {
-      two.append(el("div", "side " + (p.szi > 0 ? "long" : "short"), `${p.szi > 0 ? "Long" : "Short"} ${coin(p.coin)} ${money(p.positionValue)}`), el("div", "sub", `${p.unrealizedPnl < 0 ? "down" : "up"} ${money(p.unrealizedPnl)}` + (w.pos.length > 1 ? `, plus ${w.pos.length - 1} smaller bet${w.pos.length > 2 ? "s" : ""}` : "")));
+      two.append(el("div", "side " + (p.szi > 0 ? "long" : "short"), `${p.szi > 0 ? "Long" : "Short"} ${coin(p.coin)} ${money(p.positionValue)}`), ...(+p.entryPx > 0 ? [el("div", "", `Entered at ${price(+p.entryPx)}, now ${price(p.positionValue / Math.abs(p.szi))}`)] : []), el("div", "sub", `${p.unrealizedPnl < 0 ? "down" : "up"} ${money(p.unrealizedPnl)}` + (w.pos.length > 1 ? `, plus ${w.pos.length - 1} smaller bet${w.pos.length > 2 ? "s" : ""}` : "")));
       if (g < 1e5) { const bar = el("div", "gauge"), f = el("i"); f.style.width = Math.max(1, Math.min(100, g)) + "%"; bar.append(f); three.append(bar, el("div", "sub gap", `Price is ${g.toFixed(1)}% from wiping this bet out`)); }
       else three.append(el("div", "sub", "No wipe-out price"));
     }
@@ -196,7 +196,7 @@ function draw() {
   const moves = big().slice(0, 100);
   $("feed").replaceChildren(...(moves.length ? moves.map(m => {
     const [say, tone] = WORDS[m.dir] ?? [m.dir, ""], e = el("div", "move" + (m.end > started && Date.now() - m.end < 15 * MIN ? " fresh" : ""));
-    e.append(el("div", "who", m.w.name), el("div", "when", ago(m.end)), el("div", tone, `${say}, ${coin(m.coin)}` + (m.liq ? " (forced)" : "")), el("div", "num", money(m.value)));
+    e.append(el("div", "who", m.w.name), el("div", "when", ago(m.end)), el("div", tone, `${say}, ${coin(m.coin)} at ${price(m.value / m.size)}` + (m.liq ? " (forced)" : "")), el("div", "num", money(m.value)));
     if (Math.abs(m.pnl) >= 1000) e.append(el("div", "sub", `${m.pnl < 0 ? "Loss" : "Profit"} taken: ${money(m.pnl)}`));
     return e;
   }) : [el("p", "none", "No trades this big in the last 24 hours.")]));
