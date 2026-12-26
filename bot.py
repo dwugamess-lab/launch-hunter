@@ -1308,7 +1308,7 @@ class Telegram:
                         self.send(open_list(db))
                     elif cmd in ("/help", "/start"):
                         self.send("Trading research accounts (pretend money):\n"
-                                  "/accounts – what accounts A to F are worth now\n"
+                                  "/accounts – what accounts A to H are worth now\n"
                                   "/holding A – what one account holds\n/accountdays – day by day\n\n"
                                   "Survivor test:\n/survivor – the scorecard (A vs B vs Random, pass/fail)\n"
                                   "/candidates – coins looked at today and why they were skipped\n"
@@ -2068,7 +2068,7 @@ def main():
     stop = threading.Event()
     start_dashboard(db)
     threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
-    try:   # pretend accounts A to F: counted every 4 hours in a separate small process
+    try:   # pretend accounts A to H: counted every 4 hours in a separate small process
         import accounts
         threading.Thread(target=accounts.loop, args=(stop,), daemon=True).start()
     except Exception as e:

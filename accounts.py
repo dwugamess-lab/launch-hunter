@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pretend trading accounts A to F ($1,000 each) for Telegram: /accounts  /holding A  /accountdays
+"""Pretend trading accounts A to H ($1,000 each) for Telegram: /accounts  /holding A  /accountdays
 It reads public Bybit prices every 4 hours and works out what each account would be worth.
 It has no wallet, no keys and cannot place a trade. Run as its own short process so the main bot stays light."""
 import json, math, os, sys, time
@@ -13,12 +13,13 @@ STATE = os.path.join(HERE, "accounts.json")
 BASE = os.environ.get("BYBIT_URL", "https://api.bybit.com")
 H, B4 = 3600000, 14400000
 utc = lambda *a: int(datetime(*a, tzinfo=timezone.utc).timestamp() * 1000)
-T0 = utc(2026, 6, 1)                       # prices are read from here, so every average is warmed up
-START, START_EF = utc(2026, 12, 25, 16), utc(2026, 12, 26, 4)   # midnight and noon on 26 Dec, Singapore
+T0 = utc(2026, 5, 1)                       # prices are read from here, so every average is warmed up
+START, NOON = utc(2026, 12, 25, 16), utc(2026, 12, 26, 4)   # midnight and noon on 26 Dec, Singapore
 NAN = float("nan")
 NAMES = {"A": "All nine rules, small bets", "B": "Three simple rules, small bets",
          "C": "Six rules, without the crowd rules", "D": "All nine rules, big bets (up to 3x)",
-         "E": "New crowd rule by itself", "F": "Everything together, bigger bets (the 3x-a-year try)"}
+         "E": "New crowd rule by itself", "F": "Nine rules plus crowd rules, first 3x-a-year try",
+         "G": "Simple bot: only two crowd rules", "H": "Everything together, best 3x-a-year try"}
 STABLE = {s + "USDT" for s in "USDC USDE BUSD XAUT PAXG FDUSD TUSD DAI".split()}
 ok = lambda x: x == x
 clip = lambda x, m=1.0: max(-m, min(m, x))
@@ -261,8 +262,8 @@ def book(EV, NB, W, size=.03, mxc=.05, gc=.5, e0=1000.0, slip=0.0, cost=.001):
 
 # ---------- the new hourly crowd rules ----------
 def load_hours(fd, EV, NB):
-    N = NB * 4; a0 = (utc(2026, 12, 10) - T0) // H
-    live = {s: c for s, c in EV.items() if 1 in c.m[a0 // 4:]}
+    N = NB * 4; a0, c0 = (utc(2026, 11, 10) - T0) // H, (utc(2026, 6, 20) - T0) // H
+    live = {s: c for s, c in EV.items() if 1 in c.m[c0 // 4:]}
 
     def one(it):
         s, c = it; c.hp, c.hr, c.ha = series(N, NAN, "f"), series(N, 0.0, "f"), series(N, NAN, "f")
@@ -271,7 +272,7 @@ def load_hours(fd, EV, NB):
                 i = round((int(k[0]) - T0) / H)
                 if 0 <= i < N:
                     c.hp[i] = float(k[4]); c.hr[i] = (float(k[2]) - float(k[3])) / float(k[4])
-        for b in range(a0, N, 500):
+        for b in range(c0, N, 500):
             for k in fd.get(f"account-ratio?category=linear&symbol={s}&period=1h&limit=500&startTime={T0 + b * H}&endTime={T0 + min(N, b + 500) * H - 1}")["list"]:
                 i = round((int(k["timestamp"]) - T0) / H)
                 if 0 <= i < N:
@@ -280,7 +281,7 @@ def load_hours(fd, EV, NB):
     return live
 
 
-def hourly(HN, NB, want, span):
+def hourly(HN, NB, want, span, cost=.001, slip=.05):
     """want(coin, hour) in -1..1, followed slowly (average over span hours). Returns hourly gains and what is held."""
     N = NB * 4; s0 = (utc(2026, 12, 18) - T0) // H; al = 2 / (span + 1); S, W, out = {}, {}, {}
     for i in range(s0 + 1, N):
@@ -291,7 +292,7 @@ def hourly(HN, NB, want, span):
                 g -= w * c.f[b]
         j = i - 1; bj = (j >> 2) - 1
         for s, c in HN.items():
-            k = .001 + .05 * c.hr[i]
+            k = cost + slip * c.hr[i]
             if not c.m[bj] or not c.v[bj] > 0:
                 S[s] = 0.0
                 if s in W:
@@ -312,7 +313,7 @@ def hourly(HN, NB, want, span):
 
 def mood(HN, NB):
     """how far the share of accounts betting on a rise sits below its own 7-day average, all coins together"""
-    N = NB * 4; s0 = (utc(2026, 12, 18) - T0) // H; ag = series(N)
+    N = NB * 4; s0 = (utc(2026, 6, 28) - T0) // H; ag = series(N)
     for j in range(s0, N):
         t = n = 0; b = (j >> 2) - 1
         for c in HN.values():
@@ -323,6 +324,24 @@ def mood(HN, NB):
         if n > 8:
             ag[j] = t / n
     return ag
+
+
+def usual(ag, n=4320):
+    """the mood measured against its own usual size over the last 180 days"""
+    z, q, c = series(len(ag)), 0.0, 0
+    for j, v in enumerate(ag):
+        if ok(v):
+            q += v * v; c += 1
+        if j >= n and ok(ag[j - n]):
+            q -= ag[j - n] ** 2; c -= 1
+        if c > 240 and ok(v) and q > 0:
+            z[j] = v / math.sqrt(q / c)
+    return z
+
+
+def trend(c, j):
+    """+1 when the coin is above its price 7, 14 and 30 days ago, -1 when below all three"""
+    return sum(1 if c.hp[j] > c.hp[j - n] else -1 for n in (168, 336, 720)) / 3
 
 
 # ---------- all accounts ----------
@@ -361,17 +380,27 @@ def count(now=None):
     v, pts = 1000.0, []
     for t in sorted(g10):
         v *= 1 + g10[t]; pts.append((t, v))
-    put("E", pts, START_EF, p10)
-    eq9, p9 = book(EV, NB, all9, .05, .1, 1, 7000, slip=.05); at = dict(eq9); v, pts = 1000.0, []
-    for t in sorted(g10):
-        if t % B4 == 0 and t in at and t - B4 in at:
-            v *= max(0.0, 1 + 1.5 * (at[t] / at[t - B4] - 1) + sum(2.8 * g10[u] + 3.3 * glo[u] for u in range(t - 3 * H, t + 1, H) if u in g10))
-            pts.append((t, v))
-    pos = {}
-    for k, d in ((1.5, p9), (2.8, p10), (3.3, plo)):
-        for s, w in d.items():
-            pos[s] = pos.get(s, 0.0) + k * w
-    put("F", pts, START_EF, pos)
+    put("E", pts, NOON, p10)
+    z = usual(ag)
+    want = lambda c, j: clip(z[j] * .3 * (1 + math.copysign(1, z[j]) * trend(c, j))) if ok(z[j]) else 0.0
+    under = lambda c, j: 1.0 if c.ha[j] < .52 else 0.0
+    n13, p13 = hourly(HN, NB, want, 48, .0008, .01); nlo, qlo = hourly(HN, NB, under, 12, .0008, .01)
+
+    def mix(k, nine, k9, parts):
+        """nine rules (every 4 hours) plus hourly rules, each with its own size"""
+        eq, p9 = nine; at = dict(eq); v, pts = 1000.0, []
+        for t in sorted(g10):
+            if t % B4 == 0 and (not k9 or (t in at and t - B4 in at)):
+                v *= max(0.0, 1 + (k9 * (at[t] / at[t - B4] - 1) if k9 else 0.0) + sum(w * g.get(u, 0.0) for w, g, _ in parts for u in range(t - 3 * H, t + 1, H)))
+                pts.append((t, v))
+        pos = {}
+        for w, d in [(k9, p9)] + [(w, q) for w, _, q in parts]:
+            for s, x in d.items():
+                pos[s] = pos.get(s, 0.0) + w * x
+        put(k, pts, NOON, {s: x for s, x in pos.items() if x})
+    mix("F", book(EV, NB, all9, .05, .1, 1, 7000, slip=.05), 1.5, [(2.8, g10, p10), (3.3, glo, plo)])
+    mix("G", ([], {}), 0, [(4.2, n13, p13), (4.2, nlo, qlo)])
+    mix("H", book(EV, NB, all9, .05, .1, 1, 14000, slip=.01, cost=.0008), .87, [(3.2, n13, p13), (3.2, nlo, qlo)])
     return out
 
 
@@ -411,7 +440,7 @@ def text(cmd, arg=""):
     for k, b in s["books"].items():
         ch = b["now"] / 10 - 100
         t += f"\n{k}  ${b['now']:,.2f}  ({'+' if ch >= 0 else '−'}{abs(ch):.2f}%)\n{NAMES[k]}\nWorst fall so far {abs(b['fall']) * 100:.1f}%\n"
-    return t + "\nA to D began 26 Dec 12am, E and F began 26 Dec 12pm.\nSee what one holds: /holding A\nDay by day: /accountdays" + warn
+    return t + "\nA to D began 26 Dec 12am, E to H began 26 Dec 12pm.\nSee what one holds: /holding A\nDay by day: /accountdays" + warn
 
 
 def main():
