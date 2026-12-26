@@ -1300,10 +1300,17 @@ class Telegram:
                         self.send(shadow_report(db))
                     elif cmd in ("/dips", "/lows"):
                         self.send(dips_report(db))
+                    elif cmd in ("/accounts", "/account", "/holding", "/accountdays"):
+                        import accounts
+                        self.send(accounts.text({"/holding": "holding", "/accountdays": "days"}.get(cmd, ""),
+                                                " ".join((msg.get("text") or "").split()[1:])))
                     elif cmd == "/open":
                         self.send(open_list(db))
                     elif cmd in ("/help", "/start"):
-                        self.send("Survivor test:\n/survivor – the scorecard (A vs B vs Random, pass/fail)\n"
+                        self.send("Trading research accounts (pretend money):\n"
+                                  "/accounts – what accounts A to H are worth now\n"
+                                  "/holding A – what one account holds\n/accountdays – day by day\n\n"
+                                  "Survivor test:\n/survivor – the scorecard (A vs B vs Random, pass/fail)\n"
                                   "/candidates – coins looked at today and why they were skipped\n"
                                   "/startsurvivor – start (or restart) the survivor test\n\n"
                                   "Commands:\n/status – results since start, split by account\n"
@@ -2061,6 +2068,11 @@ def main():
     stop = threading.Event()
     start_dashboard(db)
     threading.Thread(target=tg.listen, args=(db, stop), daemon=True).start()
+    try:   # pretend accounts A to H: counted every 4 hours in a separate small process
+        import accounts
+        threading.Thread(target=accounts.loop, args=(stop,), daemon=True).start()
+    except Exception as e:
+        log.warning("accounts not started: %s", type(e).__name__)
     if is_survivor_mode(db):
         tg.send("🤖 StarRadar started – SURVIVOR TEST (pretend money): Solana coins 1-3 days old, "
                 "Solana A vs Solana B vs 200 random runs. Send /survivor for the scorecard, /help for commands.")
