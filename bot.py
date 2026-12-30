@@ -1613,6 +1613,10 @@ def start_dashboard(db):
                     return self._send(404, b"Unknown chain", "text/plain")
                 hours = max(1, min(168, int(fnum(q.get("hours", ["48"])[0], 48))))
                 return self._send(200, json.dumps(chain_history(db, ch, hours)).encode(), "application/json")
+            if u.path in ("/show/accounts", "/show/prices"):   # read-only: pretend balances and public prices
+                import accounts
+                code, data = accounts.window(u.path, parse_qs(u.query))
+                return self._send(code, json.dumps(data).encode(), "application/json")
             if u.path == "/show/api":
                 return self._send(200, json.dumps(public_data(db)).encode(), "application/json")
             if parse_qs(u.query).get("key", [""])[0] != key:
