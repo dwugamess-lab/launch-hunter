@@ -1,0 +1,38 @@
+# Once an hour: copy the public "window" page (pretend balances, public prices) into the branch "window-copy".
+# It uses no keys or passwords of its own, never touches the main copy and stops by itself after January 2027.
+name: Hourly copy of prices
+on:
+  schedule:
+    - cron: "20 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/hourly-copy.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: hourly-copy
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Read the window and save it
+        env:
+          WINDOW: ${{ secrets.WINDOW_URL || vars.WINDOW_URL }}
+          TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          [ "$(date -u +%Y%m)" -le 202701 ] || { echo "finished"; exit 0; }
+          mkdir out && cd out
+          get() { curl -sS --fail --retry 3 --retry-delay 5 -m 30 --max-filesize 2000000 "${WINDOW%/}$1" | jq -c . > "$2"; }
+          get /show/accounts accounts.json
+          for c in BTC ETH SOL ZEC xyz:XYZ100 xyz:GOLD xyz:CL xyz:BRENTOIL xyz:MU xyz:SNDK xyz:SKHX xyz:SMSN; do
+            get "/show/prices?coin=$c&step=5m&hours=41" "$(echo "$c" | tr ':' '_').json" || echo "no prices for $c"
+            sleep 1
+          done
+          date -u +%FT%TZ > read_at.txt
+          git init -q -b window-copy .
+          git config user.name "hourly copy"; git config user.email "actions@users.noreply.github.com"
+          git add -A && git commit -q -m "Copy of $(cat read_at.txt)"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" window-copy
