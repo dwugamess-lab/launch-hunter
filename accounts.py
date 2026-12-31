@@ -565,6 +565,46 @@ def weekend(st, now):
     return out
 
 
+# ---------- a read-only window: public prices and pretend balances, nothing private, nothing can be changed ----------
+WINDOW = "BTC ETH SOL ZEC xyz:XYZ100 xyz:GOLD xyz:CL xyz:BRENTOIL xyz:MU xyz:SNDK xyz:SKHX xyz:SMSN".split()
+STEPS = {"5m": 5 / 60, "15m": .25, "1h": 1, "4h": 4}
+_kept, _last = {}, [0.0]
+_door = __import__("threading").Lock()
+
+
+def window(path, q):
+    """answer for the public page: /show/accounts or /show/prices?coin=xyz:XYZ100&step=5m&hours=24 -> (code, data)"""
+    if path == "/show/accounts":
+        st = read(); s = st.get("snap") or {}
+        return 200, {"counted": s.get("time"), "books": {k: {"now": b["now"], "fall": b["fall"], "pos": b.get("pos", [])} for k, b in s.get("books", {}).items()},
+                     "hist": st.get("hist", [])[-90:]}
+    coin, step = q.get("coin", ["BTC"])[0], q.get("step", ["1h"])[0]
+    if coin not in WINDOW or step not in STEPS:
+        return 404, {"coins": WINDOW, "steps": list(STEPS)}
+    try:
+        hours = float(q.get("hours", ["24"])[0])
+    except ValueError:
+        hours = 24.0
+    hours = max(1.0, min(500 * STEPS[step], hours)) if hours == hours else 24.0
+    key = (coin, step)
+    with _door:                                     # one question at a time, each answer kept for a minute
+        old = _kept.get(key)
+        if not old or time.time() - old[0] > 60:
+            if time.time() - _last[0] < 1:
+                time.sleep(1)
+            _last[0] = time.time(); now = int(time.time() * 1000)
+            try:
+                import requests
+                r = requests.post(HYPER, json={"type": "candleSnapshot", "req": {"coin": coin, "interval": step, "startTime": now - int(500 * STEPS[step] * H), "endTime": now}}, timeout=10)
+                r.raise_for_status()
+                old = _kept[key] = (time.time(), [[int(x["t"]), float(x["o"]), float(x["h"]), float(x["l"]), float(x["c"])] for x in r.json()])
+            except Exception:
+                if not old:
+                    return 503, {"error": "prices not available right now"}
+    t0 = time.time() * 1000 - hours * H
+    return 200, {"coin": coin, "step": step, "read": int(old[0] * 1000), "bars": [b for b in old[1] if b[0] >= t0]}
+
+
 # ---------- what Telegram shows ----------
 def read():
     try:
